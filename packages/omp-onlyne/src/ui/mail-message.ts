@@ -1,6 +1,6 @@
 import type { MessageRenderer } from "@oh-my-pi/pi-coding-agent";
 import { getLocale } from "@onlyne/node-host/i18n";
-import { Markdown, Text, getMarkdownTheme, node, span, text, type Component, type NativeNode, type Theme, type TspSpan } from "@oh-my-pi/pi-tui";
+import { Text, node, span, text, type Component, type NativeNode, type Theme, type TspSpan } from "@oh-my-pi/pi-tui";
 import type { HistoryMessage, MessageRef, ThreadRef, WorkRef } from "@onlyne/lib";
 import { shortNodeId } from "../config.ts";
 import { getRuntime, type PluginRuntime } from "../runtime.ts";
@@ -84,7 +84,7 @@ class MailMessage implements Component {
 	private footer: Text | undefined;
 	private rendered: readonly string[] | undefined;
 	private refreshing = false;
-	private readonly body: Markdown;
+	private readonly body: Text;
 	private locale = getLocale();
 
 	constructor(
@@ -92,7 +92,7 @@ class MailMessage implements Component {
 		private readonly kind: string,
 		private readonly theme: Theme,
 	) {
-		this.body = new Markdown(details.mail?.body ?? "", 0, 0, getMarkdownTheme());
+		this.body = new Text(details.mail?.body ?? "", 0, 0);
 		this.status = { delivery: details.delivery, consumption: details.consumption };
 		cards.add(new WeakRef(this));
 		watch();
