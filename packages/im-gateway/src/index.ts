@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { DEFAULT_WEBHOOK_PATH, type ChannelConfig, type GatewayConfig } from './config.js';
 import { FileStorage } from './storage.js';
 import { EventPusher } from './pusher.js';
+import { incomingImages } from './media.js';
 import { neighborRows } from './neighbors.js';
 import { ThreadRenderer, type RenderTarget } from './render.js';
 import {
@@ -653,7 +654,10 @@ export async function createImGateway(config: GatewayConfig, options: ImGatewayO
         conversation: event.conversation, kind: event.kind, source_id: event.source_id,
         event_seq: stored.event_id, dedupe: seen === undefined ? 'new' : 'duplicate', ...digest(event.text),
       });
-      await pusher.afterReceive(stored.resource_ref, stored);
+      const data = stored.data as Record<string, Json>;
+      const images = direct ? await incomingImages(config.media_dir, data.attachments) : [];
+      // Retry the same bytes even if the connector's local cache is later cleared.
+      await pusher.afterReceive(stored.resource_ref, images.length ? { ...stored, data: { ...data, images } } : stored);
     },
     async fetch(request: Request): Promise<Response> {
       return network ? network.fetch(request) : node.fetch(request);

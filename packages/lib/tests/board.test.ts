@@ -151,7 +151,7 @@ test('a malformed journal page rolls back posts, alerts and cursor together', as
   let page = structuredClone(valid);
   const receiver = setup({ agents: ['a'], peers: [{ node: peer, agents: ['b'] }] }, {
     async request<T>(_node: string, _method: string, path: string): Promise<T> {
-      expect(path).toBe('/board/changes?after=0');
+      expect(path).toBe('/board/changes?after=0&images=1');
       return page as T;
     },
   });

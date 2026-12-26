@@ -11,7 +11,7 @@ export async function boardRoutes(deps: RouteRequest): Promise<Response | undefi
     expect(request, 'GET');
     const after = params.get('after');
     if (!after || !/^(0|[1-9][0-9]*)$/.test(after)) fail('invalid_request', 'Missing or invalid journal cursor.');
-    const page = await board.read.changes(boardNumber(Number(after)));
+    const page = await board.read.changes(boardNumber(Number(after)), params.get('images') === '1');
     return respond(board.peers.onDirectory ? { ...page, directory: board.localDirectory() } : page);
   }
   if (path[1] === 'changed') {

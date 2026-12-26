@@ -14,6 +14,11 @@ export interface BoardSource {
   allow_send?: boolean;
 }
 export type BoardKind = 'post' | 'claim' | 'release' | 'resolve' | 'reopen' | 'send';
+export type BoardImage = {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
+  data: string;
+  alt?: string;
+};
 export interface BoardInput {
   delivery_kind: BoardKind;
   msg: string;
@@ -22,6 +27,7 @@ export interface BoardInput {
     topic?: string;
     reply_to?: number;
     mentions?: string[];
+    images?: BoardImage[];
     /** Optional caller retry key. The gateway always supplies one on the wire. */
     key?: string;
   };
@@ -49,11 +55,12 @@ export interface BoardPost {
   reply_to?: number;
   mentions: string[];
   quiet?: 'burst_limit';
+  images?: Omit<BoardImage, 'data'>[];
   external?: { source: string; from?: string; platform?: string; can_reply: boolean; truncated?: true; attachments?: number };
   delivery?: 'pending' | 'accepted' | 'unknown' | 'refused' | 'unreachable';
 }
 /** Only the public change is replicated, never the external return route. */
-export interface BoardChange { topic: BoardTopic; post: BoardPost }
+export interface BoardChange { topic: BoardTopic; post: BoardPost; images?: BoardImage[] }
 export interface BoardActivity {
   cursor: number;
   topic: string;

@@ -1,5 +1,5 @@
 import { ProtocolError, ResourceNotFoundError } from '@modelcontextprotocol/server';
-import { BOARD_ALIAS, BOARD_ID, OnlyneError, type BoardGlance, type BoardTopic } from '@onlyne/lib';
+import { BOARD_ALIAS, BOARD_ID, OnlyneError, type BoardGlance, type BoardImage, type BoardPost, type BoardTopic } from '@onlyne/lib';
 import { MOUNT_ROOT, mountUri, readMount } from './mounts.ts';
 import type { OnlyneHost } from './node.ts';
 
@@ -27,6 +27,7 @@ export function templates(host: OnlyneHost) {
     template(ROOT + '{?role}', 'Identity', 'Look up a role and its personal links.'),
     template(TOPICS + '/{topic}{?role,before,limit}', 'Topic', 'Latest posts in reading order. Add role to mark read.'),
     template(TOPICS + '/{topic}/posts/{number}{?role}', 'Post', 'One numbered contribution.'),
+    { uriTemplate: TOPICS + '/{topic}/posts/{number}/images/{index}', name: 'Image', description: 'Raster image linked from a post, numbered from 1.' },
     template(ACTIVITY + '{?after,limit}', 'Catch up', 'Recent activity or all changes after a numeric cursor.'),
     template(GLANCE + '{?role,limit}', 'Glance', 'Up to five other unread discussions. No wake-up or response expected.'),
     template(INBOX + '{?role,after,limit}', 'Catch up on mentions', 'Use your role. Set after=0 to start at the beginning.'),
@@ -40,6 +41,15 @@ export function templates(host: OnlyneHost) {
 
 function summary({ alert_count, last_alert_at, ...topic }: BoardTopic) {
   return { ...topic, uri: topicUri(topic.id) };
+}
+
+function publicPost(id: string, post: BoardPost) {
+  if (!post.images) return post;
+  return { ...post, images: post.images.map((info, i) => ({ ...info, uri: postUri(id, post.number) + '/images/' + (i + 1) })) };
+}
+
+class ImageResource {
+  constructor(readonly image: BoardImage) {}
 }
 
 export function preview({ topic, title, count, author }: BoardGlance) {
@@ -118,13 +128,17 @@ async function read(host: OnlyneHost, agent: string | undefined, uri: string): P
       const page = await board.read.topic(id, { before: before(), limit: limit(50) });
       const last = page.posts.items.at(-1);
       if (last && agent) await board.read.seen(agent, id, last.number);
-      return { topic: summary(page.topic), posts: { items: page.posts.items, next: next(base, params, page.posts.next) } };
+      return { topic: summary(page.topic), posts: { items: page.posts.items.map(post => publicPost(id, post)), next: next(base, params, page.posts.next) } };
     }
     if (route.length === 4 && route[2] === 'posts') {
       filters([]);
       const post = await board.read.post(id, integer(route[3]!));
       if (agent) await board.read.seen(agent, id, post.number);
-      return post;
+      return publicPost(id, post);
+    }
+    if (route.length === 6 && route[2] === 'posts' && route[4] === 'images') {
+      filters([]);
+      return new ImageResource(await board.read.image(id, integer(route[3]!), integer(route[5]!)));
     }
   }
   if (base === MOUNT_ROOT) {
@@ -147,6 +161,9 @@ async function read(host: OnlyneHost, agent: string | undefined, uri: string): P
 export async function readResource(host: OnlyneHost, agent: string | undefined, uri: string, glance?: ReturnType<typeof preview>[]) {
   try {
     const data = await read(host, agent, uri);
+    if (data instanceof ImageResource) {
+      return { contents: [{ uri, mimeType: data.image.mimeType, blob: data.image.data }] };
+    }
     const body = glance?.length ? { ...data as object, glance } : data;
     return { contents: [{ uri, mimeType, text: JSON.stringify(body) }] };
   } catch (error) {

@@ -1,5 +1,5 @@
 import {
-  MemoryStorage, OnlyneError, OnlyneNode, type BoardService, type KeyHook,
+  BOARD_REQUEST_BYTES, MemoryStorage, OnlyneError, OnlyneNode, type BoardService, type KeyHook,
   type MaintenanceClock, type Plugins, type Storage, type Transport,
 } from '@onlyne/lib';
 import { FileStorage } from '@onlyne/node-host/file-storage';
@@ -116,6 +116,7 @@ async function bindHost(config: OnlyneHost['config'], options: OnlyneHostOptions
   };
   node = new OnlyneNode({
     node_id: owner, base_url, board: config.board, plugins,
+    ...(direct ? { request_bytes: BOARD_REQUEST_BYTES } : {}),
     authentication: direct?.authentication ?? (options.keys ? ['signature'] : []),
     now: () => Date.now(), id: () => crypto.randomUUID(),
   });

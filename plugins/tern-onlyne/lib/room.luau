@@ -45,6 +45,34 @@ function Room.merge(older: {any}, newer: {any}): {any}
     return out
 end
 
+local raster = { ["image/png"] = true, ["image/jpeg"] = true, ["image/gif"] = true, ["image/webp"] = true }
+
+-- Fetch only the selected topic's images. Never follow a sender-supplied resource path.
+local function loadImages(s: any)
+    local client, navigation = s.client, s.navigation
+    for _, post in s.posts do
+        for i, img in post.images or {} do
+            if s.imageRequests >= 2 then return end
+            local uri = MCP.topics .. "/" .. s.selected .. "/posts/" .. post.number .. "/images/" .. i
+            if img.uri ~= uri or s.images[uri] ~= nil or s.loadingImages[uri] then continue end
+            s.loadingImages[uri] = true
+            s.imageRequests += 1
+            client.image(uri, function(data: any, err: string?)
+                if client ~= s.client or navigation ~= s.navigation or not s.alive() then return end
+                s.imageRequests -= 1
+                s.loadingImages[uri] = nil
+                s.images[uri] = false
+                if not err and data and data.mimeType == img.mimeType and (raster :: any)[data.mimeType] and type(data.blob) == "string" then
+                    local ok, blob = pcall(s.blob, data.blob, data.mimeType)
+                    if ok and type(blob) == "string" then s.images[uri] = blob end
+                end
+                s.render()
+                loadImages(s)
+            end)
+        end
+    end
+end
+
 local function detail(s: any, older: boolean?)
     local id, client = s.selected, s.client
     if not id or (older and (not s.before or s.loadingOlder)) then return end
@@ -73,6 +101,7 @@ local function detail(s: any, older: boolean?)
             end
             local first = s.posts[1]
             s.before = if first and first.number > 1 then first.number else nil
+            loadImages(s)
             s.persist()
         end
         s.render()
@@ -82,7 +111,8 @@ end
 function Room.show(s: any, page: string, id: string?)
     s.navigation += 1
     s.page, s.selected, s.note, s.readError = page, id, nil, nil
-    s.topic, s.posts, s.before, s.expanded, s.loadingOlder = nil, {}, nil, {}, false
+    s.topic, s.posts, s.before, s.loadingOlder = nil, {}, nil, false
+    s.images, s.loadingImages, s.imageRequests = {}, {}, 0
     if id then detail(s) end
     if page ~= "index" then s.focus() end
 end
@@ -219,7 +249,8 @@ local function reset(s: any, url: string, role: string, saved: any)
     s.connected, s.delay, s.me, s.connectionError = false, 750, nil, nil
     s.agents, s.alerts, s.alertByTopic, s.glance, s.topics, s.filter = {}, {}, {}, {}, {}, "all"
     s.next, s.listError, s.note, s.readError = nil, nil, nil, nil
-    s.topic, s.posts, s.before, s.expanded, s.settings = nil, {}, nil, {}, nil
+    s.topic, s.posts, s.before, s.settings, s.loadingOlder = nil, {}, nil, nil, false
+    s.images, s.loadingImages, s.imageRequests = {}, {}, 0
     s.listId += 1
     s.summaryId += 1
     s.navigation += 1
@@ -309,7 +340,12 @@ function Room.action(s: any, act: string, value: any?)
     elseif act == "topic" and type(value) == "string" and string.match(value, "^[%w_%-]+$") then Room.show(s, "topic", value)
     elseif act == "more" then topics(s, true)
     elseif act == "older" then detail(s, true)
-    elseif act == "expand" then s.expanded[value] = not s.expanded[value]
+    elseif act == "retry-image" and s.selected and type(value) == "string" then
+        local number, i = string.match(value, "^(%d+):(%d+)$")
+        if number and i then
+            local uri = MCP.topics .. "/" .. s.selected .. "/posts/" .. number .. "/images/" .. i
+            if s.images[uri] == false then s.images[uri] = nil; loadImages(s) end
+        end
     elseif act == "reply" then d.reply = tonumber(value); Editor.changed(d); s.focus()
     elseif act == "resolve" then d.resolving = not d.resolving; Editor.changed(d); s.focus()
     elseif act == "silent" then d.silent = not d.silent; Editor.changed(d)

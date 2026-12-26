@@ -1,6 +1,7 @@
 import { fail, OnlyneError, same } from './core.ts';
 import { BOARD_ALIAS, BOARD_ID, BOARD_KINDS, BOARD_TEXT_LIMIT } from './board-input.ts';
 import { shape } from './validation.ts';
+import { boardImages } from './board-images.ts';
 import { BoardStore, offsetKey, postKey, topicKey, type StoredTopic } from './board-store.ts';
 import type { BoardChange, BoardInput, BoardPost, BoardReceipt, BoardSignal } from './board-types.ts';
 import type { Transaction, Transport } from './types.ts';
@@ -99,7 +100,7 @@ export class BoardPeers {
       do {
         this.#again.delete(peer);
         const page = await this.#transport.request<{ changes: BoardChange[]; more: boolean; directory?: unknown }>(
-          peer, 'GET', '/board/changes?after=' + after, undefined, this.#signal(8_000));
+          peer, 'GET', '/board/changes?after=' + after + '&images=1', undefined, this.#signal(8_000));
         if (!Array.isArray(page.changes) || page.changes.length > 24 || typeof page.more !== 'boolean' || (page.more && !page.changes.length)) {
           fail('invalid_request', 'Malformed board journal page.');
         }
@@ -129,10 +130,14 @@ export class BoardPeers {
   }
 
   async #validate(tx: Transaction, peer: string, change: BoardChange): Promise<void> {
-    shape(change, 'change', ['topic', 'post']);
+    shape(change, 'change', ['topic', 'post', 'images']);
     const { topic, post } = change;
     shape(topic, 'topic', ['id', 'title', 'author', 'state', 'claimant', 'source', 'posts', 'revision', 'updated_at', 'alert_count', 'last_alert_at']);
     shape(post, 'post', ['number', 'author', 'kind', 'msg', 'at', 'reply_to', 'mentions', 'quiet', 'external', 'delivery']);
+    if (change.images !== undefined) {
+      if (post.kind !== 'post' && post.kind !== 'external') fail('invalid_request', 'Invalid image post.');
+      change.images = boardImages(change.images);
+    }
     const validTime = (at: string) => typeof at === 'string' && Number.isFinite(Date.parse(at));
     if (typeof topic.id !== 'string' || !BOARD_ID.test(topic.id) || !validTime(topic.updated_at) || !validTime(post.at)
       || typeof topic.title !== 'string' || !topic.title || topic.title.length > 160 || /[\r\n]/.test(topic.title)

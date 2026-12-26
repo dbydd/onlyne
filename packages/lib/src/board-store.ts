@@ -1,11 +1,12 @@
 import { fail, key, requireValue } from './core.ts';
 import { BOARD_ID } from './board-input.ts';
 import type { Storage, Transaction } from './types.ts';
-import type { BoardActivity, BoardChange, BoardGlance, BoardPage, BoardPost, BoardSignal, BoardTopic } from './board-types.ts';
+import type { BoardActivity, BoardChange, BoardGlance, BoardImage, BoardPage, BoardPost, BoardSignal, BoardTopic } from './board-types.ts';
 
 export interface StoredTopic { home: string; bump: number; topic: BoardTopic }
 export const topicKey = (id: string) => key('board', 'topic', id);
 export const postKey = (id: string, n: number) => key('board', 'post', id, String(n));
+const imageKey = (id: string, n: number, i: number) => key('board', 'image', id, String(n), String(i));
 export const offsetKey = (peer: string) => key('board', 'offset', peer);
 const HEAD = 'board/head';
 const JOURNAL = 'board/journal';
@@ -36,7 +37,7 @@ export class BoardStore {
     if (!this.#agents.includes(agent)) this.#agents.push(agent);
   }
 
-  async save(tx: Transaction, home: string, { topic, post }: BoardChange): Promise<BoardSignal> {
+  async save(tx: Transaction, home: string, { topic, post, images }: BoardChange): Promise<BoardSignal> {
     if (!BOARD_ID.test(topic.id)) fail('invalid_request', 'The host must supply a URI-safe topic id.');
     const cursor = (await tx.get<number>(HEAD) ?? 0) + 1;
     const activity: BoardActivity = {
@@ -46,6 +47,10 @@ export class BoardStore {
     const targets = post.quiet === undefined ? post.mentions : [];
     await tx.put(HEAD, cursor);
     await tx.put(topicKey(topic.id), { home, bump: cursor, topic } satisfies StoredTopic);
+    if (images) {
+      for (const [i, image] of images.entries()) await tx.put(imageKey(topic.id, post.number, i + 1), image);
+      post = { ...post, images: images.map(({ data, ...info }) => info) };
+    }
     await tx.put(postKey(topic.id, post.number), post);
     await tx.put(activityKey(cursor), activity);
     // Only new posts count. A delivery transition must never create another alert or unread item.
@@ -55,7 +60,7 @@ export class BoardStore {
         if (targets.includes(agent)) await tx.put(key('board', 'inbox', agent, String(cursor)), activity);
         if (agent === post.author || targets.includes(agent)) {
           await tx.delete(slot);
-        } else if (post.msg.trim() && !post.quiet) {
+        } else if ((post.msg.trim() || images) && !post.quiet) {
           const prior = await tx.get<BoardGlance>(slot);
           await tx.put(slot, { cursor, topic: topic.id, title: Array.from(topic.title).slice(0, 64).join(''),
             author: post.author, number: post.number, count: (prior?.count ?? 0) + 1 } satisfies BoardGlance);
@@ -97,13 +102,27 @@ export class BoardStore {
   }
 
   /** Bounded peer pages. A peer never receives another peer's journal. */
-  changes(after: number): Promise<{ changes: BoardChange[]; more: boolean }> {
+  changes(after: number, includeImages = true): Promise<{ changes: BoardChange[]; more: boolean }> {
     return this.storage.transaction(async tx => {
       const high = await tx.get<number>(JOURNAL) ?? 0;
       if (boardNumber(after) > high) fail('cursor_expired', 'The peer cursor is ahead of this journal.');
       const changes: BoardChange[] = [];
       for (let i = after + 1; i <= high && changes.length < 24; i++) {
-        changes.push(requireValue(await tx.get<BoardChange>(journalKey(i))));
+        const { topic, post } = requireValue(await tx.get<BoardChange>(journalKey(i)));
+        if (!post.images) { changes.push({ topic, post }); continue; }
+        // Keep the journal small and bound each sync page to one image-bearing change.
+        const { images, ...fields } = post;
+        // Older peers reject unknown fields. Keep their cursor moving during a rolling upgrade.
+        if (!includeImages) {
+          changes.push({ topic, post: { ...fields, msg: fields.msg || '[图片]' } });
+          continue;
+        }
+        const blobs: BoardImage[] = [];
+        for (let j = 1; j <= images.length; j++) {
+          blobs.push(requireValue(await tx.get<BoardImage>(imageKey(topic.id, post.number, j))));
+        }
+        changes.push({ topic, post: fields, images: blobs });
+        break;
       }
       return { changes, more: after + changes.length < high };
     });
@@ -135,6 +154,10 @@ export class BoardStore {
 
   post(id: string, n: number): Promise<BoardPost> {
     return this.storage.transaction(async tx => requireValue(await tx.get<BoardPost>(postKey(id, boardNumber(n, 1)))));
+  }
+
+  image(id: string, n: number, i: number): Promise<BoardImage> {
+    return this.storage.transaction(async tx => requireValue(await tx.get<BoardImage>(imageKey(id, boardNumber(n, 1), boardNumber(i, 1)))));
   }
 
   /** Without a cursor, return the latest page. An explicit after=0 starts at the beginning. */

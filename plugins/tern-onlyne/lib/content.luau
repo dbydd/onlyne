@@ -4,7 +4,7 @@
 local Content = {}
 local raster = { png = true, jpeg = true, jpg = true, webp = true, gif = true, avif = true }
 local function web(src: string): boolean
-    return src:match("^https?://[^/%s%?%#]+/") ~= nil
+    return src:match("^https?://[^/%s?#]+/") ~= nil
 end
 local function image(src: string): boolean
     if web(src) then return true end
@@ -25,7 +25,7 @@ local function prose(line: string): string
     if src and not src:find("[<>]") then return "![图片](<" .. src .. ">)" end
     -- Disallow implicit local image resolution, including reference-style images.
     -- The label and destination are still useful as normal Markdown links.
-    line = line:gsub("!%[()", function(pos: number)
+    line = line:gsub("!%[()", function(pos: any)
         local dest = line:match("^[^%]]*%]%(%s*<?([^%s>%)]+)", pos)
         return if dest and image(dest) then "![" else "["
     end)
@@ -52,7 +52,7 @@ end
 -- Single-line surfaces cannot host a Markdown view or a full image.
 function Content.preview(text: string): string
     local line = text:match("^%s*([^\r\n]*)") or ""
-    if bare(line) then return "[图片]" end
+    if bare(line) or line:match("^data:image/") then return "[图片]" end
     local alt = line:match("^!%[([^%]]*)%]")
     if alt or line:match("^<[iI][mM][gG]%s") then return if alt and alt ~= "" then "[图片] " .. alt else "[图片]" end
     line = line:gsub("^#+%s+", ""):gsub("^>%s+", ""):gsub("%[([^%]]+)%]%([^%)]+%)", "%1")

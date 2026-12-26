@@ -2,6 +2,12 @@
 -- Run with luau tests/verify.luau. The mock records the requests built by the real Luau adapters.
 local M = require("../lib/mcp")
 local Room = require("../lib/room")
+local Content = require("../lib/content")
+local link = "https://example.org/banner.png?width=480"
+assert(Content.markdown(link) == "![图片](<" .. link .. ">)")
+assert(Content.markdown("~~~\n" .. link .. "\n~~~") == "~~~\n" .. link .. "\n~~~")
+assert(Content.markdown("![x](file:///local.png)") == "[x](file:///local.png)")
+assert(Content.preview("![示意图](" .. link .. ")") == "[图片] 示意图")
 local Manager = require("../lib/manager")
 local Gateway = require("../lib/gateway")
 local url, role = M.restore("http://127.0.0.1:3996/mcp/tern")
@@ -77,6 +83,25 @@ assert(guest.me == nil and guest.memberCount == 0)
 table.insert(names, "reader")
 Room.reconnect(guest)
 assert(guest.agents[1] == "reader" and guest.agents ~= names)
+local photo = M.topics .. "/a/posts/1/images/1"
+local incoming: any
+guest.client.read = function(_: string, done: any)
+    done({ topic = { id = "a", posts = 1 }, posts = { items = {
+        { number = 1, images = { { uri = photo, mimeType = "image/png" } } },
+    } } })
+end
+guest.client.image = function(uri: string, done: any) assert(uri == photo); incoming = done end
+guest.blob = function(data: string, mime: string) assert(mime == "image/png"); return "cached-" .. data end
+Room.show(guest, "topic", "a")
+incoming(nil, "offline")
+assert(guest.images[photo] == false)
+Room.action(guest, "retry-image", "1:1")
+incoming({ blob = "png", mimeType = "image/png" })
+assert(guest.images[photo] == "cached-png")
+Room.show(guest, "topic", "a")
+Room.show(guest, "index")
+incoming({ blob = "late", mimeType = "image/png" })
+assert(guest.images[photo] == nil)
 Room.init(s, M.default, "tern", {url = M.default, role = "tern", drafts = { [""] = {text = "draft"} }})
 assert(Room.draft(s).text == "draft")
 for _, name in {"other", "tern"} do

@@ -154,7 +154,7 @@ export class BoardService {
     if (!meta.topic && stored) fail('id_conflict', 'Topic id already in use.');
     if (stored && stored.home !== this.#ctx.node) fail('forbidden', 'This gateway cannot commit to a replica.');
     const topic: BoardTopic = stored?.topic ?? {
-      id, title: meta.title ?? excerpt(msg.trim().split(/[\r\n]/)[0]!, 100), author: agent, state: 'open',
+      id, title: meta.title ?? excerpt(msg.trim().split(/[\r\n]/)[0] || meta.images?.[0]?.alt?.trim() || '[图片]', 100), author: agent, state: 'open',
       posts: 0, revision: 0, updated_at: at, alert_count: 0,
     };
     if (meta.reply_to && meta.reply_to > topic.posts) fail('not_found', 'No such post in this topic.');
@@ -162,10 +162,10 @@ export class BoardService {
     const fold = (folded: BoardReceipt['folded'], number = topic.posts): WriteResult => ({
       receipt: { topic: id, number, revision: topic.revision, folded },
     });
-    if (kind === 'post' && stored) {
+    if (kind === 'post' && stored && !meta.images) {
       if (acknowledgement(msg)) return fold('acknowledgement');
       const last = requireValue(await tx.get<BoardPost>(postKey(id, topic.posts)));
-      if (last.kind === 'post' && last.msg === msg && last.reply_to === meta.reply_to && same(last.mentions, targets)
+      if (last.kind === 'post' && !last.images && last.msg === msg && last.reply_to === meta.reply_to && same(last.mentions, targets)
         && now - Date.parse(last.at) < BURST_MS) return fold('duplicate');
     }
     if (kind === 'claim' && topic.claimant === agent) return fold('unchanged');
@@ -196,7 +196,7 @@ export class BoardService {
     topic.revision++;
     topic.updated_at = at;
     const dispatch = kind === 'send' ? await this.#external.reserve(tx, id, post) : undefined;
-    const signal = await this.read.save(tx, this.#ctx.node, { topic, post });
+    const signal = await this.read.save(tx, this.#ctx.node, { topic, post, images: meta.images });
     const receipt: BoardReceipt = { topic: id, number: post.number, revision: topic.revision,
       ...(post.delivery ? { delivery: post.delivery } : {}), ...(post.quiet ? { quiet: post.quiet } : {}) };
     return { receipt, signal, dispatch };

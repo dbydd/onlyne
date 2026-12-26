@@ -34,6 +34,7 @@ local function init(cx: BlockCx, args: {string}, saved: any): any
         return false
     end
     s.open = function(url: string, role: string) return MCP.connect(tern, url, role) end
+    s.blob = function(data: string, mime: string) return cx:blob(tern.base64.decode(data), mime) end
     s.admin = function(url: string) return MCP.admin(tern, url) end
     s.timer = tern.timer
     s.emptyArray = tern.json.array

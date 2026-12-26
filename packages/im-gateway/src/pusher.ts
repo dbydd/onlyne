@@ -156,6 +156,7 @@ export class EventPusher {
               // attachment list, a card action, or a lifecycle event, so it need not read the
               // resource event back for the common cases.
               ...(Array.isArray(data.attachments) ? { attachments: data.attachments } : {}),
+              ...(Array.isArray(data.images) ? { images: data.images } : {}),
               ...(data.action === undefined ? {} : { action: data.action }),
               ...(data.event === undefined ? {} : { event: data.event }),
             },

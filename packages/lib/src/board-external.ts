@@ -3,6 +3,7 @@ import { fail, key, requireValue, type Context } from './core.ts';
 import { outboundKey } from './delivery.ts';
 import type { Entry, MessageRef, Outbound, ThreadRef, Transaction } from './types.ts';
 import { BOARD_TEXT_LIMIT, excerpt } from './board-input.ts';
+import { boardImages } from './board-images.ts';
 import type { BoardPost, BoardSignal, BoardSource, BoardTopic } from './board-types.ts';
 import { BoardStore, postKey, topicKey, type StoredTopic } from './board-store.ts';
 
@@ -40,12 +41,18 @@ export class BoardExternal {
     const signal = await this.#db.storage.transaction(async tx => {
       const seen = key('board', 'received', source.node, message.id);
       if (await tx.get(seen)) return;
+      // Only validated raster bytes cross onto the board. Never publish platform paths or handles.
+      let images;
+      if (data?.images !== undefined) {
+        try { images = boardImages(data.images); } catch { /* Keep the message and attachment count. */ }
+      }
+      const body = images && message.msg === '[message]' ? '' : message.msg;
       const link = key('board', 'external', thread.owner, thread.id);
       const previous = await tx.get<string>(link);
       const at = new Date(this.#ctx.now()).toISOString();
       const author = '@' + source.name;
       const topic: BoardTopic = previous === undefined ? {
-        id: this.#ctx.id(), source: source.name, title: excerpt(source.name + ' · ' + message.msg.split(/[\r\n]/)[0], 160),
+        id: this.#ctx.id(), source: source.name, title: excerpt(source.name + ' · ' + (body.split(/[\r\n]/)[0] || '[图片]'), 160),
         state: 'open', author, posts: 0, revision: 0, updated_at: at, alert_count: 0,
       } : requireValue(await tx.get<StoredTopic>(topicKey(previous))).topic;
       if (previous === undefined && await tx.get(topicKey(topic.id))) fail('id_conflict', 'Topic id already in use.');
@@ -55,7 +62,7 @@ export class BoardExternal {
       topic.updated_at = at;
       topic.revision++;
       const post: BoardPost = {
-        number: ++topic.posts, author, at, kind: 'external', msg: excerpt(message.msg, BOARD_TEXT_LIMIT),
+        number: ++topic.posts, author, at, kind: 'external', msg: excerpt(body, BOARD_TEXT_LIMIT),
         mentions: [...new Set(source.notify ?? [])],
         external: {
           source: source.name, can_reply: source.allow_send === true,
@@ -68,7 +75,7 @@ export class BoardExternal {
       await tx.put(seen, true);
       await tx.put(link, topic.id);
       if (source.allow_send) await tx.put(routeKey(topic.id, post.number), { thread, original } satisfies ReturnRoute);
-      return this.#db.save(tx, this.#ctx.node, { topic, post });
+      return this.#db.save(tx, this.#ctx.node, { topic, post, images });
     });
     if (signal) this.#publish(signal);
     return true;

@@ -34,6 +34,10 @@ bunx onlyne-im-gateway ./gateway.json
 }
 ```
 
+When using direct MCP links, the gateway can relay images that the connector downloads under
+`media_dir`. The board displays up to four PNG, JPEG, GIF or WebP images totaling at most 4 MiB.
+Other attachments remain available on the original platform. Chat posts omit platform handles and local paths.
+
 The node id is derived from the channel platform: `urn:onlyne:gateway:im-<platform>`. A second
 instance of the same platform may add a suffix, as in `urn:onlyne:gateway:im-qq-test`.
 `ONLYNE_NODE_ID`, `ONLYNE_BIND`, and `ONLYNE_PORT` override the file for one host.

@@ -1,4 +1,5 @@
 import { ProtocolError, WebStandardStreamableHTTPServerTransport, type McpServer } from '@modelcontextprotocol/server';
+import { BOARD_REQUEST_BYTES } from '@onlyne/lib';
 
 type Session = {
   server: McpServer;
@@ -28,6 +29,7 @@ export function legacySessions(create: () => McpServer, onerror: (error: Error) 
     const server = create();
     const uris = new Set<string>();
     const transport = new WebStandardStreamableHTTPServerTransport({
+      maxRequestBodySize: BOARD_REQUEST_BYTES,
       sessionIdGenerator: () => crypto.randomUUID(), keepAliveMs: 15_000,
       onsessioninitialized: id => { sessions.set(id, session); },
       onsessionclosed: id => { sessions.delete(id); },

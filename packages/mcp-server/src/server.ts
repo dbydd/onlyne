@@ -1,6 +1,6 @@
 import { createMcpHandler, isLegacyRequest, McpServer, ProtocolError, type McpHttpHandler } from '@modelcontextprotocol/server';
 import { EventsExtension } from '@modelcontextprotocol/server/ext/events';
-import { BOARD_ALIAS, BOARD_KINDS, BOARD_TEXT_LIMIT, OnlyneError, type Json } from '@onlyne/lib';
+import { BOARD_ALIAS, BOARD_IMAGE_COUNT, BOARD_KINDS, BOARD_REQUEST_BYTES, BOARD_TEXT_LIMIT, OnlyneError, type Json } from '@onlyne/lib';
 import { z } from 'zod';
 import { legacySessions } from './legacy.ts';
 import { operate } from './mounts.ts';
@@ -26,6 +26,9 @@ const boardFields = {
   role: roleName.optional(), alias: roleName.optional(),
   title: z.string().max(160).optional(), topic: z.string().optional(), reply_to: z.number().int().positive().optional(),
   mentions: z.array(z.string()).max(20).optional(), key: z.string().min(1).max(128).optional().describe('Optional stable retry key.'),
+  images: z.array(z.strictObject({
+    mimeType: z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']), data: z.string(), alt: z.string().max(160).optional(),
+  })).min(1).max(BOARD_IMAGE_COUNT).optional().describe('Board posts only. Base64 images, 4 MiB total. Text is optional.'),
 };
 const operationFields = {
   resource: z.string().optional(), operation: z.string().optional(), data: z.unknown().optional(), revision: z.string().optional(),
@@ -134,7 +137,8 @@ export function createOnlyneMcpServer(host: OnlyneHost, fallback?: string, onerr
     });
     return mcp;
   }
-  const handler = createMcpHandler(() => create(true), { legacy: 'reject', onerror, maxSubscriptions: 32, keepAliveMs: 15_000 });
+  const limits = { maxRequestBodySize: BOARD_REQUEST_BYTES };
+  const handler = createMcpHandler(() => create(true), { ...limits, legacy: 'reject', onerror, maxSubscriptions: 32, keepAliveMs: 15_000 });
   const sessions = legacySessions(() => create(false), onerror);
   function updated(uri: string) {
     handler.notify.resourceUpdated(uri);
@@ -157,7 +161,7 @@ export function createOnlyneMcpServer(host: OnlyneHost, fallback?: string, onerr
   });
   return { ...handler,
     async fetch(request, options) {
-      return await isLegacyRequest(request, options?.parsedBody)
+      return await isLegacyRequest(request, options?.parsedBody, limits)
         ? sessions.fetch(request, options?.parsedBody) : handler.fetch(request, options);
     },
     async close() {

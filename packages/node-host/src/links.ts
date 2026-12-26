@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { OnlyneError, type Failure, type OnlyneNode, type Plugins, type Transport } from '@onlyne/lib';
+import { BOARD_REQUEST_BYTES, OnlyneError, type Failure, type OnlyneNode, type Plugins, type Transport } from '@onlyne/lib';
 import { createMcpHandler, McpServer, ProtocolError } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
@@ -139,7 +139,7 @@ export function directGateway(config: { node: { id: string }; server: { bind: st
       server.server.registerCapabilities({ resources: {} });
       server.server.setRequestHandler('resources/list', async () => ({ resources: [] }));
       server.server.setRequestHandler('resources/templates/list', async () => ({ resourceTemplates: node.board
-        ? [{ uriTemplate: ROOT + '/board/changes{?after}', name: 'Board journal' }] : [] }));
+        ? [{ uriTemplate: ROOT + '/board/changes{?after,images}', name: 'Board journal' }] : [] }));
       server.server.setRequestHandler('resources/read', async ({ params: { uri } }) => {
         if (!uri.startsWith(ROOT + '/')) throw new ProtocolError(-32602, 'Invalid gateway URI.');
         const text = await dispatch(uri.slice(ROOT.length), 'GET');
@@ -149,7 +149,7 @@ export function directGateway(config: { node: { id: string }; server: { bind: st
         inputSchema: z.strictObject({ path: z.string().max(4096), body: z.record(z.string(), z.unknown()) }) },
       async ({ path, body }) => ({ content: [{ type: 'text', text: await dispatch(path, 'POST', body) }] }));
       return server;
-    }, { legacy: 'reject' });
+    }, { legacy: 'reject', ...(node.board ? { maxRequestBodySize: BOARD_REQUEST_BYTES } : {}) });
     return {
       close: () => handler.close(),
       async fetch(request: Request) {

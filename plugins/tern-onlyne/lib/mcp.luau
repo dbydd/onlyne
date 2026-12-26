@@ -124,6 +124,9 @@ local function client(t: any, url: string, token: string?)
         rpc("resources/read", { uri = uri }, function(result, err, status)
             if err then return done(nil, err, status) end
             local first = result.contents and result.contents[1]
+            if first and first.uri == uri and type(first.blob) == "string" and uri:match("/images/%d+$") then
+                return done(first, nil, status)
+            end
             local page = first and first.uri == uri and decode(t, first.text)
             if not page then return done(nil, "资源不可用。", status) end
             done(page, nil, status)
@@ -200,7 +203,7 @@ function M.connect(t: any, url: string, role: string)
             if alive() then closed(reason(resp.status)) end
         end)
     end
-    return { read = read, msg = msg, listen = listen }
+    return { read = read, image = get, msg = msg, listen = listen }
 end
 
 return M

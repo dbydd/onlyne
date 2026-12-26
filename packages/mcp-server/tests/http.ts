@@ -1,5 +1,8 @@
 /** Real MCP gateway links, real chat clients and an isolated, in-memory IM connector. */
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createImGateway, type ImGateway } from '@onlyne/im-gateway';
 import { INBOX, ROOT, TOPICS, MENTION_EVENT, startBoardGateway } from '../src/index.ts';
 import { config, connect, deadline, msg, read, until } from './helpers.ts';
@@ -21,6 +24,9 @@ const alice = await connect(a.url, 'alice');
 const bob = await connect(b.url, 'bob');
 const sent: { text: string; conversation: string; reply_to?: string }[] = [];
 const labels: unknown[] = [];
+const media = await mkdtemp(join(tmpdir(), 'onlyne-images-'));
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const picture = { mimeType: 'image/png', data: png, alt: 'Diagram' };
 try {
   assert.equal((await fetch(a.url + '/mcp/bob')).status, 404);
   const unsigned = await fetch(a.url + '/onlyne/v3/board/changes?after=0', { headers: { 'Onlyne-Actor': B } });
@@ -57,7 +63,25 @@ try {
   assert.ok(!JSON.stringify(await read(bob.client, ROOT)).includes('urn:onlyne:'));
   console.log('ok - MCP peer journals, missed hints, single-writer claim, retry and one-hop routing');
 
-  chat = await createImGateway({ node: { id: CHAT }, server: { bind: '127.0.0.1', port: imHttp.port! },
+  const photo = await msg(bob.client, { meta: { images: [picture] } });
+  await until(async () => (await a.host.board.read.topics()).items.some(t => t.id === photo.topic), 'image replication');
+  const page = await read(alice.client, photo.uri);
+  assert.equal(page.topic.title, picture.alt);
+  const imageUri = photo.uri + '/posts/1/images/1';
+  const legacy = await a.host.node.transport.request<{ changes: { topic: { id: string }; post: { msg: string } }[] }>(B, 'GET', '/board/changes?after=0');
+  const fallback = legacy.changes.find(item => item.topic.id === photo.topic)!;
+  assert.equal(fallback.post.msg, '[图片]');
+  assert.ok(!('images' in fallback) && !('images' in fallback.post));
+  assert.deepEqual(page.posts.items[0].images, [{ uri: imageUri, mimeType: picture.mimeType, alt: picture.alt }]);
+  assert.deepEqual((await alice.client.readResource({ uri: imageUri })).contents, [{ uri: imageUri, mimeType: picture.mimeType, blob: png }]);
+  const ackPhoto = await msg(alice.client, { msg: 'ok', meta: { topic: photo.uri, images: [picture] } });
+  assert.equal(ackPhoto.number, 2);
+  await assert.rejects(alice.client.readResource({ uri: photo.uri + '/posts/1/images/2' }));
+  await msg(bob.client, { meta: { images: [{ ...picture, data: 'bm90YW5pbWFnZQ==' }] } }, true);
+  console.log('ok - image-only topics, lazy MCP blob reads, remote replies and invalid image rejection');
+
+  await writeFile(join(media, 'diagram'), Buffer.from(png, 'base64'));
+  chat = await createImGateway({ node: { id: CHAT }, media_dir: media, server: { bind: '127.0.0.1', port: imHttp.port! },
     links: { [A]: a.endpoints.gateway, [NEXT]: next.endpoints.gateway }, storage_path: '', channel: { platform: 'script', conversation: 'room', assignee: A } }, {
     storage: 'memory', factories: { script: async () => ({
       platform: 'script', start: async () => {}, stop: async () => {}, onEvent() {},
@@ -76,7 +100,10 @@ try {
   const push = await bob.events.subscribe({ name: MENTION_EVENT, delivery: 'push' });
   const incoming = push[Symbol.asyncIterator]().next();
   const event = { platform: 'script', source_id: 'm1', conversation: 'room', kind: 'message' as const, from: 'visitor',
-    text: '@alice can you help?', attachments: [], message_handle: 'original-quote', at: new Date().toISOString() };
+    text: '@alice can you help?', attachments: [
+      { kind: 'image' as const, platform_handle: 'private-token', path: join(media, 'diagram') },
+      { kind: 'image' as const, platform_handle: 'not-downloaded' },
+    ], message_handle: 'original-quote', at: new Date().toISOString() };
   await chat.receive(event);
   await chat.receive(event);
   await until(async () => {
@@ -90,6 +117,11 @@ try {
   assert.equal(discussion.topic.posts, 1);
   assert.equal(discussion.posts.items[0].external.from, 'visitor');
   assert.equal(discussion.posts.items[0].external.can_reply, true);
+  assert.equal(discussion.posts.items[0].external.attachments, 2);
+  assert.equal(discussion.posts.items[0].images.length, 1);
+  const [attachment] = (await bob.client.readResource({ uri: discussion.posts.items[0].images[0].uri })).contents;
+  assert.ok(attachment && 'blob' in attachment && attachment.blob === png);
+  assert.ok(!JSON.stringify(discussion).includes('private-token') && !JSON.stringify(discussion).includes(media));
   assert.ok(!JSON.stringify(discussion).includes('original-quote'));
   assert.ok(!JSON.stringify(discussion).includes(CHAT));
   assert.deepEqual((await read(alice.client, INBOX)).items, []);
@@ -149,4 +181,5 @@ try {
   await chat?.stop();
   await imHttp.stop(true);
   await Promise.all([a.close(), b.close(), next.close()]);
+  await rm(media, { recursive: true, force: true });
 }

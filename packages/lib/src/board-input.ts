@@ -1,4 +1,5 @@
 import { fail } from './core.ts';
+import { boardImages } from './board-images.ts';
 import { list, shape, string } from './validation.ts';
 import type { BoardInput, BoardKind, BoardOptions } from './board-types.ts';
 
@@ -43,13 +44,17 @@ export function boardInput(value: unknown): BoardInput {
   const input = shape(value, 'msg', ['delivery_kind', 'msg', 'meta']);
   const kind = input.delivery_kind === undefined ? 'post' : string(input.delivery_kind, 'delivery_kind') as BoardKind;
   if (!BOARD_KINDS.includes(kind)) fail('invalid_request', 'Unknown board action.');
-  const text = input.msg === undefined && ['claim', 'release', 'reopen'].includes(kind) ? '' : input.msg;
-  if (typeof text !== 'string' || (text.trim() === '' && !['claim', 'release', 'reopen'].includes(kind))) {
+  const raw = shape(input.meta === undefined ? {} : input.meta, 'meta', ['title', 'topic', 'reply_to', 'mentions', 'key', 'images']);
+  const meta: NonNullable<BoardInput['meta']> = {};
+  if (raw.images !== undefined) {
+    if (kind !== 'post') fail('invalid_request', 'Images are supported on board posts only.');
+    meta.images = boardImages(raw.images);
+  }
+  const text = input.msg === undefined ? '' : input.msg;
+  if (typeof text !== 'string' || (!text.trim() && !meta.images && !['claim', 'release', 'reopen'].includes(kind))) {
     fail('invalid_request', 'Provide the question, contribution or result in msg.');
   }
   if (text.length > BOARD_TEXT_LIMIT) fail('payload_too_large', 'Post exceeds 16384 characters.');
-  const raw = shape(input.meta === undefined ? {} : input.meta, 'meta', ['title', 'topic', 'reply_to', 'mentions', 'key']);
-  const meta: NonNullable<BoardInput['meta']> = {};
   if (raw.topic !== undefined) {
     const topic = string(raw.topic, 'meta.topic');
     meta.topic = topic.startsWith(TOPIC_PREFIX) ? topic.slice(TOPIC_PREFIX.length) : topic;
