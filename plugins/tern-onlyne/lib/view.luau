@@ -1,8 +1,9 @@
 --!strict
 local Room = require("./room")
 local E = require("./editor")
+local Content = require("./content")
 local V = {}
-local stateName: {[string]: string} = { open = "待处理", claimed = "处理中", resolved = "已解决" }
+local stateName: {[string]: string} = { open = "讨论中", claimed = "已认领", resolved = "已结题" }
 local actions: {[string]: string} = { claim = "认领了话题", release = "释放了话题", resolve = "提交了解决方案", reopen = "重新打开了话题" }
 local delivery: {[string]: string} = { pending = "待发送", accepted = "外部网关已接受", unknown = "发送结果未知", refused = "已拒绝", unreachable = "无法送达" }
 local function short(text: string, max: number): string
@@ -78,14 +79,14 @@ function V.draw(ui: any, s: any, cols: number, rows: number): any
         local draft = s.drafts[id]
         local info = if draft and draft.text ~= "" then "草稿" elseif unseen then "提到了你" elseif s.glance[id] then tostring(s.glance[id]) .. " 条新动态" else meta
         local item = box(if id == s.selected then "entry oc-selected" else "entry", "t_" .. id, {
-            box("line", "subject", {label("title", title), label("time", time)}),
+            box("line", "subject", {label("title", Content.preview(title)), label("time", time)}),
             box("line", "meta", {label("by", author), label(if unseen then "alert" else "subtle", info)}),
         }, "topic=" .. id)
         table.insert(items, item)
     end
     if not narrow or index then
         local filters = {}
-        for _, tab in {{"all", "全部"}, {"open", "待处理"}, {"claimed", "处理中"}, {"resolved", "已解决"}, {"inbox", "@我"}} do
+        for _, tab in {{"all", "全部"}, {"open", stateName.open}, {"claimed", stateName.claimed}, {"resolved", stateName.resolved}, {"inbox", "@我"}} do
             local key = tab[1]
             local text = tab[2]
             if key == "inbox" and not s.me then continue end
@@ -102,8 +103,8 @@ function V.draw(ui: any, s: any, cols: number, rows: number): any
             for _, a in s.alerts do addTopic(items, a.topic, a.title, a.author, "提及 · #" .. a.number, stamp(a.at)) end
         else
             for _, item in s.topics do
-                local state = if item.claimant then item.claimant .. " 处理中" else stateName[item.state]
-                addTopic(items, item.id, item.title, item.author, state .. " · " .. item.posts .. " 条", stamp(item.updated_at))
+                local state = if item.claimant then item.claimant .. " 已认领" elseif item.state == "open" then nil else stateName[item.state]
+                addTopic(items, item.id, item.title, item.author, (if state then state .. " · " else "") .. item.posts .. " 条", stamp(item.updated_at))
             end
             if s.next then table.insert(items, button(if s.loadingMore then "载入中…" else "更多话题", "more")) end
         end
@@ -120,7 +121,7 @@ function V.draw(ui: any, s: any, cols: number, rows: number): any
     if not narrow or not index then
         local controls, title = {}, {}
         if narrow then table.insert(title, button(nil, "index", "chevron-left", "全部话题")) end
-        local heading = if s.page == "new" then "新话题" elseif index then "选择一个话题" elseif topic then topic.title elseif s.readError then "话题不可用" else "正在读取…"
+        local heading = if s.page == "new" then "新话题" elseif index then "选择一个话题" elseif topic then Content.preview(topic.title) elseif s.readError then "话题不可用" else "正在读取…"
         local subtitle = if topic then stateName[topic.state] .. "   ·   " .. (topic.claimant or topic.author) .. "   ·   " .. topic.posts .. " 条消息"
             else "共享黑板"
         table.insert(title, box("head-text", "name", {label("heading", heading), label("subtle", subtitle)}))
@@ -150,17 +151,25 @@ function V.draw(ui: any, s: any, cols: number, rows: number): any
                 variant = if p.author == s.me then "circle" else "square" }))) end
             if p.reply_to then
                 local parent = lookup[p.reply_to]
-                local quote = if parent then parent.author .. "   " .. short(parent.msg:gsub("%s+", " "), 60) else "较早的消息"
+                local quote = if parent then parent.author .. "   " .. short(Content.preview(parent.msg), 60) else "较早的消息"
                 table.insert(body, label("quote", "↳  #" .. p.reply_to .. "   " .. quote))
             end
             if actions[p.kind] then table.insert(body, label("subtle", actions[p.kind])) end
-            local clipped = short(p.msg, if narrow then 420 else 880)
-            local long = clipped ~= p.msg
-            local content = if s.expanded[number] then p.msg else clipped
-            -- Plain text prevents remote posts from creating executable links or fetching images.
-            table.insert(body, (ui.text({ui.span(content)})))
-            if long then table.insert(body, button(if s.expanded[number] then "收起" else "展开全文", "expand=" .. number)) end
-            if p.external and p.external.attachments then table.insert(body, label("subtle", p.external.attachments .. " 个外部附件")) end
+            -- Let Tern lay out complete Markdown blocks. Clipping the source breaks fences and images.
+            if p.msg ~= "" and not (p.external and p.external.attachments and p.msg == "[message]") then
+                table.insert(body, (ui.md(Content.markdown(p.msg), { run = false, icons = true })))
+            end
+            for i, img in p.images or {} do
+                local blob = s.images[img.uri]
+                local alt = img.alt or ("图片 " .. i)
+                if blob then
+                    table.insert(body, (ui.node("image", { key = "image" .. i, blob = blob, alt = alt, max = { h = "18lines" } })))
+                elseif blob == false then
+                    table.insert(body, button("重新加载「" .. alt .. "」", "retry-image=" .. p.number .. ":" .. i))
+                else table.insert(body, label("subtle", "正在加载「" .. alt .. "」…")) end
+            end
+            local missing = (p.external and p.external.attachments or 0) - #(p.images or {})
+            if missing > 0 then table.insert(body, label("subtle", missing .. " 个附件请在来源会话中查看")) end
             local menu = { { act = "copy" } }
             if not locked and s.me then table.insert(menu, 1, { act = "reply=" .. number, icon = "reply", title = "引用这条消息" }) end
             table.insert(feed, (ui.node("message", {
