@@ -1,6 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { directGateway } from '@onlyne/node-host';
+import { loadConfig } from '../src/config.js';
 import { createMcpGateway, type GatewayConfig, type McpGateway } from '../src/index.js';
 import { FakeMcpServer } from './fake-mcp.js';
 
@@ -81,6 +83,33 @@ ok('one gateway hosts multiple MCP servers as distinct resources',
   r1.operations.includes('echo') && r2.operations.includes('echo') && r1.resource_ref.id === 'fake1' && r2.resource_ref.id === 'fake2');
 
 await multiGateway.stop();
+
+// Use the real gateway binding and a local upstream. No discovery, key store or user configuration.
+let service: McpGateway | undefined;
+const listener = Bun.serve({ hostname: '127.0.0.1', port: 0,
+  fetch: request => service?.fetch(request) ?? new Response(null, { status: 503 }) });
+try {
+  const file = join(dir, 'direct.json');
+  const server = { bind: '127.0.0.1', port: listener.port! };
+  const links = { [CALLER]: 'http://127.0.0.1:3996/mcp/gateway' };
+  await Bun.write(file, JSON.stringify({ node: config.node, storage: { path: join(dir, 'direct-store.json') }, server, links, servers: config.servers }));
+  service = await createMcpGateway(await loadConfig(file), { gatewayToken: 'test-token' });
+  const endpoint = listener.url.origin + '/mcp/gateway';
+  const caller = directGateway({ node: { id: CALLER }, server }, { [NODE]: endpoint }, 'test-token');
+  const path = '/resources/' + encodeURIComponent(NODE) + '/fake';
+  const info = await caller.plugins.transport.request<{ operations: string[] }>(NODE, 'GET', path);
+  const echo = await caller.plugins.transport.request<{ state: string }>(NODE, 'POST', path + '/operations', {
+    ...mutation(), operation_id: 'direct-echo', operation: 'echo', data: { val: 54 },
+  });
+  ok('fixed MCP links read and operate a resource without an identity key', !service.node.keys.enabled
+    && info.operations.includes('echo') && echo.state === 'committed');
+  ok('a direct gateway requires the configured bearer and exposes no fallback v3 route',
+    (await fetch(endpoint, { headers: { 'Onlyne-Actor': CALLER, 'Onlyne-Target': NODE } })).status === 401
+    && (await fetch(listener.url.origin + '/onlyne/v3' + path, { headers: { 'Onlyne-Actor': CALLER } })).status === 404);
+} finally {
+  await listener.stop(true);
+  await service?.stop();
+}
 await fake.stop();
 await fake2.stop();
 await rm(dir, { recursive: true, force: true });

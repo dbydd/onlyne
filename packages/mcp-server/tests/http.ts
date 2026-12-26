@@ -1,262 +1,152 @@
-/**
- * Signed HTTP: MCP host and a peer OnlyneNode, discovery, trust, cross-node send,
- * list_joined, describe_thread, in_reply_to.
- */
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import {
-  generateKeyMaterial, MemoryStorage, OnlyneError, OnlyneNode, trustPhase,
-  type Auth, type KeyMaterial, type Plugins,
-} from '@onlyne/lib';
-import { createOnlyneHost, createOnlyneMcpServer, nodeClock } from '../src/index.ts';
+/** Real MCP gateway links, real chat clients and an isolated, in-memory IM connector. */
+import assert from 'node:assert/strict';
+import { createImGateway, type ImGateway } from '@onlyne/im-gateway';
+import { INBOX, ROOT, TOPICS, MENTION_EVENT, startBoardGateway } from '../src/index.ts';
+import { config, connect, deadline, msg, read, until } from './helpers.ts';
 
-let failures = 0;
-const ok = (label: string, condition: boolean): void => {
-  if (condition) console.log(`ok - ${label}`);
-  else { failures++; console.error(`not ok - ${label}`); }
-};
+const A = 'urn:onlyne:gateway:one', B = 'urn:onlyne:gateway:two', CHAT = 'urn:onlyne:gateway:chat';
+const NEXT = 'urn:onlyne:gateway:next';
+let chat: ImGateway | undefined;
+const imHttp = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: req => chat?.fetch(req) ?? new Response(null, { status: 503 }) });
+const url = 'http://127.0.0.1:' + imHttp.port + '/mcp/gateway';
+const b = await startBoardGateway(config(B, 'bob'), { storage: 'memory' });
+const aConfig = config(A, 'alice');
+aConfig.board.peers = [{ node: B, agents: ['bob'], url: b.endpoints.gateway }];
+aConfig.board.sources = [{ name: 'support', node: CHAT, url, notify: ['bob'], allow_send: true }];
+aConfig.resources = [{ name: 'help', owner: CHAT, id: 'script-room', operations: ['label'], log: true }];
+const a = await startBoardGateway(aConfig, { storage: 'memory' });
+const next = await startBoardGateway({ ...config(NEXT, 'next'),
+  board: { agents: ['next'], sources: [{ name: 'support', node: CHAT, url }] } }, { storage: 'memory' });
+const alice = await connect(a.url, 'alice');
+const bob = await connect(b.url, 'bob');
+const sent: { text: string; conversation: string; reply_to?: string }[] = [];
+const labels: unknown[] = [];
+try {
+  assert.equal((await fetch(a.url + '/mcp/bob')).status, 404);
+  const unsigned = await fetch(a.url + '/onlyne/v3/board/changes?after=0', { headers: { 'Onlyne-Actor': B } });
+  assert.equal(unsigned.status, 404);
+  assert.equal((await fetch(a.endpoints.gateway, { headers: { 'Onlyne-Actor': 'unknown', 'Onlyne-Target': A } })).status, 403);
+  assert.equal((await fetch(a.endpoints.gateway, { headers: { 'Onlyne-Actor': B, 'Onlyne-Target': A, 'X-Forwarded-For': '10.0.0.1' } })).status, 403);
+  const original = await msg(alice.client, { msg: 'A private design note', meta: { title: 'Launch plan' } });
+  // A missed hint, more than one page of offline work and a second sync recover exactly once.
+  for (let i = 0; i < 26; i++) await a.host.board.msg('alice', { msg: 'finding ' + i, meta: { topic: original.topic } });
+  assert.equal((await b.host.board.read.topics()).items.length, 0);
+  await b.host.directory.link({ node: A, agents: ['alice'], url: a.endpoints.gateway });
+  await b.host.board.peers.sync();
+  await b.host.board.peers.sync();
+  assert.equal((await read(bob.client, original.uri)).topic.posts, 27);
+  assert.equal((await b.host.board.read.activity()).cursor, 27);
+  assert.equal((await b.host.board.read.changes(0)).changes.length, 0);
+  const meta = { topic: original.uri, key: 'race' };
+  const claim = { delivery_kind: 'claim', meta };
+  const results = await Promise.all([alice, bob].map(v => v.client.callTool({ name: 'msg', arguments: claim })));
+  assert.equal(results.filter(result => !result.isError).length, 1);
+  const winner = results[0]!.isError ? bob : alice;
+  assert.equal((await msg(winner.client, claim)).number, 28);
+  await msg(winner.client, { delivery_kind: 'release', meta: { topic: original.topic } });
+  await until(async () => (await b.host.board.read.topic(original.topic)).topic.state === 'open', 'release across replicas');
+  const remote = { msg: 'Proof is in the test output', meta: { topic: original.uri, key: 'retry-1' } };
+  const receipt = await msg(bob.client, remote);
+  assert.deepEqual(await msg(bob.client, remote), receipt);
+  assert.equal((await read(bob.client, receipt.uri)).posts.items.at(-1).author, 'bob');
+  assert.equal((await msg(bob.client, { ...remote, msg: 'other' }, true)).code, 'id_conflict');
+  const other = await msg(bob.client, { msg: 'Second topic' });
+  await until(async () => (await a.host.board.read.topics()).items.length === 2, 'reverse hint');
+  assert.equal((await read(alice.client, other.uri)).topic.author, 'bob');
+  await assert.rejects(b.host.node.transport.request(A, 'POST', '/board/msg', { agent: 'alice', input: remote }));
+  assert.ok(!JSON.stringify(await read(bob.client, ROOT)).includes('urn:onlyne:'));
+  console.log('ok - MCP peer journals, missed hints, single-writer claim, retry and one-hop routing');
 
-const settle = (ms = 30): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
-const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 5_000): Promise<boolean> => {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await predicate()) return true;
-    await settle(20);
-  }
-  return false;
-};
-
-const rec = (value: unknown): Record<string, unknown> | undefined =>
-  value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-
-const toolBody = (result: unknown): Record<string, unknown> | undefined => {
-  const content = rec(result)?.content as Array<{ text?: string }> | undefined;
-  return rec(JSON.parse(content?.[0]?.text ?? '{}'));
-};
-
-const toolRaw = (result: unknown): unknown => {
-  const content = rec(result)?.content as Array<{ text?: string }> | undefined;
-  return JSON.parse(content?.[0]?.text ?? 'null');
-};
-
-const MCP = 'urn:onlyne:agent:mcp';
-const PEER = 'urn:onlyne:agent:peer';
-const servers: Array<{ stop(closeActiveConnections?: boolean): void }> = [];
-
-function keysHook(): Plugins['keys'] {
-  let material: KeyMaterial = generateKeyMaterial();
-  return Object.assign(async () => material, {
-    replace: async (next: KeyMaterial) => { material = next; },
+  chat = await createImGateway({ node: { id: CHAT }, server: { bind: '127.0.0.1', port: imHttp.port! },
+    links: { [A]: a.endpoints.gateway, [NEXT]: next.endpoints.gateway }, storage_path: '', channel: { platform: 'script', conversation: 'room', assignee: A } }, {
+    storage: 'memory', factories: { script: async () => ({
+      platform: 'script', start: async () => {}, stop: async () => {}, onEvent() {},
+      operations: ['label'],
+      async operate(operation, data) {
+        labels.push([operation, data]);
+        return { state: 'committed' };
+      },
+      async send(request) {
+        sent.push({ text: request.text, conversation: request.conversation, reply_to: request.reply_to });
+        return { state: 'committed', message_id: 'outbound' };
+      },
+    }) },
   });
+  await assert.rejects(chat.node.transport.request(A, 'GET', '/board/changes?after=0'));
+  const push = await bob.events.subscribe({ name: MENTION_EVENT, delivery: 'push' });
+  const incoming = push[Symbol.asyncIterator]().next();
+  const event = { platform: 'script', source_id: 'm1', conversation: 'room', kind: 'message' as const, from: 'visitor',
+    text: '@alice can you help?', attachments: [], message_handle: 'original-quote', at: new Date().toISOString() };
+  await chat.receive(event);
+  await chat.receive(event);
+  await until(async () => {
+    await a.host.node.client.reconcile();
+    return (await a.host.board.read.topics()).items.some(t => t.source === 'support');
+  }, 'IM projection');
+  const notice = await deadline(incoming);
+  const topic = notice.value!.data.topic as string;
+  const uri = TOPICS + '/' + topic;
+  const discussion = await read(bob.client, uri);
+  assert.equal(discussion.topic.posts, 1);
+  assert.equal(discussion.posts.items[0].external.from, 'visitor');
+  assert.equal(discussion.posts.items[0].external.can_reply, true);
+  assert.ok(!JSON.stringify(discussion).includes('original-quote'));
+  assert.ok(!JSON.stringify(discussion).includes(CHAT));
+  assert.deepEqual((await read(alice.client, INBOX)).items, []);
+  await msg(alice.client, { msg: 'Private analysis', meta: { topic, reply_to: 1 } });
+  await chat.maintain();
+  assert.equal(sent.length, 0);
+  const answer = { delivery_kind: 'send', msg: 'Public reply', meta: { topic, reply_to: 1, key: 'reply-1' } };
+  const reply = await msg(bob.client, answer);
+  assert.equal(reply.delivery, 'accepted');
+  assert.deepEqual(await msg(bob.client, answer), reply);
+  assert.equal((await msg(alice.client, answer, true)).code, 'conflict');
+  await chat.maintain();
+  await chat.maintain();
+  assert.deepEqual(sent, [{ text: 'Public reply', conversation: 'room', reply_to: 'original-quote' }]);
+  assert.equal((await read(bob.client, uri)).posts.items.at(-1).delivery, 'accepted');
+  const mounted = await read(alice.client, ROOT + '/resources/help');
+  assert.deepEqual(mounted.operations, ['label']);
+  assert.ok(!JSON.stringify(mounted).includes(CHAT));
+  assert.equal((await read(alice.client, mounted.log)).items.length, 1);
+  const resource = ROOT + '/resources/help';
+  const operation = { resource, operation: 'label', revision: mounted.revision, data: { label: 'solved' } };
+  const action = await msg(alice.client, { delivery_kind: 'operate', meta: operation });
+  assert.equal(action.state, 'committed');
+  assert.equal((await read(alice.client, action.uri)).state, 'committed');
+  assert.equal((await msg(alice.client, { delivery_kind: 'operate', meta: { ...operation, operation: 'send' } }, true)).code, 'forbidden');
+  assert.equal((await msg(alice.client, { delivery_kind: 'operate', meta: { ...operation, revision: 'old' } }, true)).code, 'revision_conflict');
+  assert.deepEqual(labels, [['label', operation.data]]);
+  await assert.rejects(read(bob.client, ROOT + '/resources/help'));
+  await push.cancel();
+  console.log('ok - MCP IM intake, independent alerts, quoted outbound reply, no internal leaks, mounted reads');
+
+  // An old reply permit does not survive a dynamic handover, even if the old board is still online.
+  await chat.receive({ ...event, source_id: 'm2', message_handle: 'second-quote', text: 'New question' });
+  await until(async () => {
+    await a.host.node.client.reconcile();
+    return (await a.host.board.read.topic(topic)).topic.posts === 4;
+  }, 'second projection');
+  const moved = await a.host.node.transport.request<{ state: string }>(CHAT, 'POST',
+    '/resources/' + encodeURIComponent(CHAT) + '/script-room/operations', {
+      idempotency_key: 'move', retry_until: new Date(Date.now() + 30_000).toISOString(), operation_id: 'handover-1',
+      operation: 'handover', expected_revision: mounted.revision,
+      data: { target: next.host.node.auth.actor, handover_deadline: new Date(Date.now() + 15_000).toISOString() },
+    });
+  assert.equal(moved.state, 'committed');
+  const stale = await msg(alice.client, { delivery_kind: 'send', msg: 'Wrong handler', meta: { topic, reply_to: 4 } });
+  assert.equal(stale.delivery, 'refused');
+  await chat.maintain();
+  assert.equal(sent.length, 1);
+  await chat.receive({ ...event, source_id: 'm3', message_handle: 'third-quote', text: 'After handover' });
+  await until(async () => {
+    await next.host.node.client.reconcile();
+    return (await next.host.board.read.topics()).items.some(item => item.source === 'support');
+  }, 'handover projection');
+  console.log('ok - mounted operation allowlist, revision checks, status URI and current IM handler enforcement');
+} finally {
+  await Promise.all([alice.client.close(), bob.client.close()]);
+  await chat?.stop();
+  await imHttp.stop(true);
+  await Promise.all([a.close(), b.close(), next.close()]);
 }
-
-function listen(initial: (request: Request) => Promise<Response>): {
-  url: string; port: number; set(next: (request: Request) => Promise<Response>): void;
-} {
-  let handler = initial;
-  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => handler(request) });
-  servers.push(server);
-  const port = server.port ?? 0;
-  return {
-    url: `http://127.0.0.1:${port}/onlyne/v3`,
-    port,
-    set: next => { handler = next; },
-  };
-}
-
-const mcpBind = listen(async () => new Response('starting', { status: 503 }));
-const peerBind = listen(async () => new Response('starting', { status: 503 }));
-
-const host = await createOnlyneHost({
-  node: { id: MCP },
-  server: { bind: '127.0.0.1', port: mcpBind.port },
-  storage_path: '/tmp/mcp-http-unused.json',
-}, { storage: 'memory', keys: keysHook() });
-mcpBind.set(request => host.node.fetch(request));
-host.node.client.runMaintenance();
-
-const peerStorage = new MemoryStorage();
-let peer!: OnlyneNode;
-const peerPlugins: Omit<Plugins, 'storage'> = {
-  authenticate: async request => {
-    const actor = request.headers.get('Onlyne-Actor');
-    return actor === null || actor.length === 0 ? null : { actor };
-  },
-  maintenanceClock: nodeClock(),
-  resolve: async id => {
-    const target = id === PEER ? { node_id: id, base_url: peerBind.url } : await peer.discovery.resolve(id);
-    return { ...target, headers: { 'Onlyne-Actor': PEER } };
-  },
-  keys: keysHook(),
-  decide: async () => { throw new OnlyneError('decision_unavailable', 'no decide'); },
-  inboundThread: async () => true,
-  runtime: {
-    supports: async plan => plan.response !== 'await',
-    notify: () => {},
-    inject: async () => ({ context: PEER, consumed: true, outcome: 'delivered' as const }),
-  },
-};
-peer = new OnlyneNode({
-  node_id: PEER,
-  base_url: peerBind.url,
-  authentication: ['signature'],
-  plugins: { ...peerPlugins, storage: peerStorage },
-  now: () => Date.now(),
-  id: () => crypto.randomUUID(),
-});
-peerBind.set(request => peer.fetch(request));
-peer.client.runMaintenance();
-
-const mcpAuth: Auth = { actor: MCP };
-const peerAuth: Auth = { actor: PEER };
-
-await host.node.discovery.observe(peerBind.url, 'bootstrap');
-await peer.discovery.observe(mcpBind.url, 'bootstrap');
-ok('both nodes observe each other from seed URLs', true);
-
-const mcpId = (await host.node.keys.describe())!;
-const peerId = (await peer.keys.describe())!;
-await host.node.trust.request(mcpAuth, PEER, peerId.fingerprint);
-await peer.trust.accept(peerAuth, MCP, mcpId.fingerprint);
-await host.node.trust.accept(mcpAuth, PEER, peerId.fingerprint);
-ok('MCP and peer complete a key exchange',
-  trustPhase((await host.node.trust.entry(PEER))!) === 'exchanged'
-  && trustPhase((await peer.trust.entry(MCP))!) === 'exchanged');
-
-const server = createOnlyneMcpServer(host.node);
-const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-await server.connect(serverTransport);
-const client = new Client({ name: 'onlyne-http-test', version: '0' });
-await client.connect(clientTransport);
-
-const cross = await client.callTool({
-  name: 'send_message',
-  arguments: { to: PEER, msg: 'hello peer', delivery_kind: 'note' },
-});
-const crossBody = toolBody(cross);
-ok('send_message delivers a signed message to the peer node',
-  cross.isError !== true && crossBody?.admission === 'accepted');
-
-await waitFor(async () => {
-  await peer.client.reconcile();
-  const inbox = await peer.messages.inbox(peerAuth);
-  return inbox.items.some(row => row.attention.message_ref.sender === MCP);
-});
-ok('the peer stored the cross-node send',
-  (await peer.messages.inbox(peerAuth)).items.some(row => row.attention.message_ref.sender === MCP));
-
-const thread = await peer.threads.create(peerAuth, {
-  idempotency_key: crypto.randomUUID(),
-  retry_until: new Date(Date.now() + 60_000).toISOString(),
-  title: 'peer-owned',
-});
-await peer.threads.member(peerAuth, thread.thread_ref, MCP, { state: 'active', access: ['post', 'read'] }, {
-  idempotency_key: crypto.randomUUID(),
-  retry_until: new Date(Date.now() + 60_000).toISOString(),
-});
-await peer.messages.admit(peerAuth, {
-  idempotency_key: crypto.randomUUID(),
-  retry_until: new Date(Date.now() + 60_000).toISOString(),
-  message: {
-    id: 'invite-01', sender: PEER, delivery_kind: 'note', msg: 'join this',
-    meta: { thread: thread.thread_ref, mentions: [MCP, '@all'] },
-  },
-  target_endpoint: PEER,
-  plan: { response: 'none', execution: 'existing' },
-});
-await peer.client.maintain();
-
-ok('MCP list_joined includes the peer-owned thread after reconcile', await waitFor(async () => {
-  await host.node.client.reconcile();
-  const joined = toolBody(await client.callTool({ name: 'list_joined', arguments: {} }));
-  const items = Array.isArray(joined?.items) ? joined.items : [];
-  return items.some(item => rec(rec(item)?.thread_ref)?.id === thread.thread_ref.id);
-}));
-
-const described = toolBody(await client.callTool({
-  name: 'describe_thread',
-  arguments: { owner: PEER, id: thread.thread_ref.id },
-}));
-ok('describe_thread reads a thread this node was invited into',
-  rec(rec(described?.thread)?.thread_ref)?.id === thread.thread_ref.id);
-
-const reply = await client.callTool({
-  name: 'send_message',
-  arguments: {
-    to: PEER,
-    msg: 'reply on your thread',
-    thread_owner: thread.thread_ref.owner,
-    thread_id: thread.thread_ref.id,
-    in_reply_to_sender: PEER,
-    in_reply_to_id: 'invite-01',
-    response: 'async',
-  },
-});
-const replyBody = toolBody(reply);
-ok('send_message with thread + in_reply_to and response:async targets the peer thread',
-  reply.isError !== true && replyBody?.admission === 'accepted'
-  && rec(rec(replyBody?.receipt)?.thread_ref)?.id === thread.thread_ref.id);
-
-// meta.work: an MCP send carries the work ref onto the wire and the peer stores it
-const workSend = await client.callTool({
-  name: 'send_message',
-  arguments: {
-    to: PEER,
-    msg: 'work item via mcp',
-    work: { unit: 'unit-1', attempt: 2, parent: null },
-  },
-});
-const workBody = toolBody(workSend);
-ok('send_message with work is accepted', workSend.isError !== true && workBody?.admission === 'accepted');
-const workId = rec(rec(workBody?.receipt)?.message_ref)?.id;
-ok('the peer stored meta.work from the MCP send', await waitFor(async () => {
-  await peer.client.reconcile();
-  if (typeof workId !== 'string') return false;
-  const inbox = await peer.messages.inbox(peerAuth);
-  const row = inbox.items.find(item => item.attention.message_ref.id === workId);
-  return (rec(rec(rec(row?.attention.entry)?.message)?.meta)?.work as Record<string, unknown> | undefined)?.['unit']
-    === 'unit-1';
-}));
-
-ok('send_message rejects a work ref without a unit', (await client.callTool({
-  name: 'send_message',
-  arguments: { to: PEER, msg: 'bad work', work: { attempt: 1 } },
-})).isError === true);
-
-// A peer message carrying meta.work survives into MCP reads
-const peerWork = await peer.client.send(MCP, {
-  id: 'peer-work-1', sender: PEER, delivery_kind: 'message', msg: 'peer work item',
-  meta: { work: { unit: 'unit-9', attempt: 1, parent: null } },
-}, { response: 'none', execution: 'existing' });
-ok('peer send with work was accepted', peerWork.admission === 'accepted');
-ok('list_inbox preserves meta.work', await waitFor(async () => {
-  await host.node.client.reconcile();
-  const inbox = toolBody(await client.callTool({ name: 'list_inbox', arguments: {} }));
-  const items = Array.isArray(inbox?.items) ? inbox.items : [];
-  const row = items.map(item => rec(item))
-    .find(item => rec(rec(rec(item?.attention)?.entry)?.message)?.id === 'peer-work-1');
-  return (rec(rec(rec(rec(row?.attention)?.entry)?.message)?.meta)?.work as Record<string, unknown> | undefined)?.['unit']
-    === 'unit-9';
-}));
-
-// list_neighbors returns merged discovery + trust rows with trust state attached
-const neighbors = toolRaw(await client.callTool({ name: 'list_neighbors', arguments: {} }));
-const neighborRows = Array.isArray(neighbors) ? neighbors : [];
-const peerRow = neighborRows.map(row => rec(row)).find(row => row?.node_id === PEER);
-ok('list_neighbors merges discovery and trust state for the peer',
-  peerRow?.phase === 'exchanged' && typeof peerRow?.verified === 'boolean'
-  && typeof peerRow?.fingerprint === 'string' && peerRow.fingerprint.length > 0
-  && typeof peerRow?.base_url === 'string');
-
-await client.close();
-await server.close();
-host.node.client.stopMaintenance();
-peer.client.stopMaintenance();
-await host.stop();
-for (const server of servers) server.stop(true);
-
-if (failures > 0) {
-  console.error(`mcp-server http: ${failures} check(s) failed`);
-  process.exit(1);
-}
-console.log('mcp-server http: all checks passed');

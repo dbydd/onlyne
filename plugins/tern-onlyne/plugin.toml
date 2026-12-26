@@ -1,0 +1,14 @@
+schema = 1
+id = "onlyne-chat"
+name = "Onlyne Chat"
+version = "0.2.0"
+description = "Read, reply to and claim shared Onlyne topics in a Tern pane. Hosts one local gateway or connects to an existing daemon."
+icon = "message"
+host = "host.luau"
+window = "window.luau"
+styles = ["styles/chat.css"]
+
+[[blocks]]
+id = "room"
+title = "Onlyne Chat"
+icon = "message"

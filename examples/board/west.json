@@ -1,0 +1,23 @@
+{
+  "node": {
+    "id": "urn:onlyne:gateway:west"
+  },
+  "server": {
+    "bind": "127.0.0.1",
+    "port": 3997
+  },
+  "storage": {
+    "directory": "./west"
+  },
+  "board": {
+    "agents": [
+      "agy"
+    ],
+    "peers": [
+      {
+        "node": "urn:onlyne:gateway:east",
+        "url": "http://127.0.0.1:3996/mcp/gateway"
+      }
+    ]
+  }
+}

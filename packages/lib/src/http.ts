@@ -15,10 +15,12 @@ import { threadRoutes } from './routes/threads.ts';
 import { grantRoutes } from './routes/grants.ts';
 import { domainRoutes } from './routes/domains.ts';
 import { resourceRoutes } from './routes/resources.ts';
+import { boardRoutes } from './routes/board.ts';
 
 const PREFIX = '/onlyne/v3';
 
 export interface HttpServices {
+  board?: import('./board.ts').BoardService;
   ctx: Context;
   threads: ThreadService;
   messages: MessageService;
@@ -77,7 +79,7 @@ export function createHttpHandler(services: HttpServices): (request: Request) =>
       });
       const params = url.searchParams;
 
-      const base: PublicRouteRequest = { request, path, params, ctx, threads, messages, resources, domains, discovery, keys, trust, limit };
+      const base: PublicRouteRequest = { request, path, params, ctx, threads, messages, resources, domains, discovery, keys, trust, limit, board: services.board };
       const open = await publicRoutes(base);
       if (open !== undefined) return open;
 
@@ -86,7 +88,7 @@ export function createHttpHandler(services: HttpServices): (request: Request) =>
       const auth = await authenticate(request, rawBody);
       const route: RouteRequest = { ...base, auth, rawBody };
 
-      for (const module of [trustRoutes, threadRoutes, grantRoutes, domainRoutes, resourceRoutes]) {
+      for (const module of [trustRoutes, threadRoutes, grantRoutes, domainRoutes, resourceRoutes, boardRoutes]) {
         const response = await module(route);
         if (response !== undefined) return response;
       }

@@ -164,6 +164,7 @@ export class FetchTransport implements Transport {
       response = await this.fetcher(url, {
         method,
         headers,
+        redirect: 'error',
         body: body === undefined ? undefined : serialized,
         signal,
       });

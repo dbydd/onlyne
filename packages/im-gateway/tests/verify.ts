@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { FileStorage } from '../src/storage.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryStorage, OnlyneError, OnlyneNode, type Transport } from '@onlyne/lib';
@@ -73,6 +75,27 @@ const FAKE_NODE = 'urn:onlyne:gateway:im-fake';
 const GHOST_NODE = 'urn:onlyne:gateway:im-ghost';
 const SCRIPT_NODE = 'urn:onlyne:gateway:im-script';
 const dir = await mkdtemp(join(tmpdir(), 'im-gateway-'));
+{
+  const path = join(dir, 'transaction.json');
+  const store = new FileStorage(path);
+  const snapshot = { state: 'open' };
+  await store.transaction(async tx => {
+    await tx.put('topic', snapshot);
+    snapshot.state = 'mutated-after-put';
+  });
+  await assert.rejects(store.transaction(async tx => {
+    const topic = (await tx.get<typeof snapshot>('topic'))!;
+    topic.state = 'aborted';
+    throw Error('cancel this change');
+  }));
+  // Block the atomic rename path without changing file permissions or relying on the current uid.
+  await mkdir(path + '.tmp-' + process.pid);
+  await assert.rejects(store.transaction(tx => tx.put('topic', { state: 'failed-commit' })));
+  for (const view of [store, new FileStorage(path)]) {
+    assert.deepEqual(await view.transaction(tx => tx.get('topic')), { state: 'open' });
+  }
+  ok('JSON snapshots isolate transaction mutations and roll back failed disk commits', true);
+}
 const config = (node: string, port: number, channel: ChannelConfig): GatewayConfig => ({
   node: { id: node },
   server: { bind: '127.0.0.1', port },

@@ -30,7 +30,7 @@
   "scripts": {
     "build": "tsc",
     "check": "tsc && tsc -p tsconfig.tests.json",
-    "test": "bun tests/verify.ts && bun tests/domain.ts && bun tests/first-contact.ts",
+    "test": "bun tests/verify.ts && bun tests/domain.ts && bun tests/first-contact.ts && bun test tests/board.test.ts",
     "prepack": "bun run build"
   },
   "devDependencies": {

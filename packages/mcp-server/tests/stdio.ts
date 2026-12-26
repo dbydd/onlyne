@@ -1,60 +1,52 @@
-/**
- * Process-level stdio smoke: spawn onlyne-mcp-server and speak MCP over stdin/stdout.
- */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { INBOX, MENTION_EVENT, ROOT, startBoardGateway } from '../src/index.ts';
+import { config, deadline, msg, read, until, viewer } from './helpers.ts';
 
-let failures = 0;
-const ok = (label: string, condition: boolean): void => {
-  if (condition) console.log(`ok - ${label}`);
-  else { failures++; console.error(`not ok - ${label}`); }
-};
-
-const dir = await mkdtemp(join(tmpdir(), 'mcp-stdio-'));
-const configPath = join(dir, 'mcp-server.json');
-await writeFile(configPath, JSON.stringify({
-  node: { id: 'urn:onlyne:agent:mcp-stdio-smoke' },
-  server: { bind: '127.0.0.1', port: 0 },
-  storage: { path: join(dir, 'store.json') },
-}));
-
-const env: Record<string, string> = { ...getDefaultEnvironment() };
-for (const [name, value] of Object.entries(process.env)) {
-  if (value !== undefined && env[name] === undefined) env[name] = value;
-}
-env.HOME = dir;
-env.ONLYNE_NO_TUI = '1';
-
-const transport = new StdioClientTransport({
-  command: process.execPath,
-  args: [join(import.meta.dir, '../src/main.ts'), configPath],
-  env,
-  cwd: join(import.meta.dir, '..'),
-  stderr: 'pipe',
-});
-const client = new Client({ name: 'onlyne-stdio-smoke', version: '0' });
-
+const dir = await mkdtemp(join(tmpdir(), 'onlyne-stdio-'));
+const file = join(dir, 'board.json');
+const env = { HOME: dir, ONLYNE_MCP_TOKEN: 'stdio-test' };
+const gateway = await startBoardGateway(config('urn:onlyne:gateway:stdin', 'writer', 'reader'), { storage: 'memory', mcpToken: env.ONLYNE_MCP_TOKEN });
+const { board, server } = gateway.host.config;
+await Bun.write(file, JSON.stringify({ board, server, storage: { directory: '.' } }));
+const reader = viewer(), writer = viewer();
+const legacy = new Client({ name: 'legacy-stdio', version: '1' }, { versionNegotiation: { mode: 'legacy' } });
 try {
-  await client.connect(transport);
-  const listed = await client.listTools();
-  const names = listed.tools.map(tool => tool.name);
-  ok('stdio process advertises send_message and list_inbox',
-    names.includes('send_message') && names.includes('list_inbox') && names.includes('node_status'));
-  const status = await client.callTool({ name: 'node_status', arguments: {} });
-  ok('stdio process answers node_status', status.isError !== true);
-} catch (error) {
-  failures += 1;
-  console.error(`not ok - stdio process smoke: ${error instanceof Error ? error.message : String(error)}`);
+  for (const [agent, v] of [['reader', reader], ['writer', writer]] as const) {
+    const stdio = new StdioClientTransport({ command: process.execPath,
+      args: [join(import.meta.dir, '../dist/main.js'), 'stdio', file, agent], cwd: dir, env });
+    await deadline(v.client.connect(stdio));
+    assert.equal(v.client.getNegotiatedProtocolVersion(), '2026-07-28');
+    assert.equal((await read(v.client, ROOT)).me, agent);
+  }
+  const sub = await reader.client.listen({ resourceSubscriptions: [INBOX] });
+  const push = await reader.events.subscribe({ name: MENTION_EVENT, delivery: 'push' });
+  const incoming = push[Symbol.asyncIterator]().next();
+  const first = await msg(writer.client, { msg: 'Question for @reader' });
+  assert.equal((await deadline(incoming)).value?.data.topic, first.topic);
+  await until(() => reader.updates.includes(INBOX), 'stdio subscription');
+  assert.equal((await read(reader.client, first.uri)).posts.items[0].author, 'writer');
+  await deadline(push.cancel());
+  await deadline(sub.close());
+  const answer = await msg(reader.client, { msg: 'Reproduced on Linux', meta: { topic: first.topic } });
+  assert.equal((await read(writer.client, answer.uri)).posts.items.at(-1).author, 'reader');
+  assert.equal(await Bun.file(join(dir, '.onlyne-board', 'board.sqlite')).exists(), false);
+  const legacyUpdates: string[] = [];
+  legacy.setNotificationHandler('notifications/resources/updated', update => { legacyUpdates.push(update.params.uri); });
+  await deadline(legacy.connect(new StdioClientTransport({ command: process.execPath,
+    args: [join(import.meta.dir, '../dist/main.js'), 'stdio', file, 'reader'], cwd: dir, env })));
+  await legacy.subscribeResource({ uri: INBOX });
+  await msg(writer.client, { msg: 'A second question for @reader' });
+  await until(() => legacyUpdates.includes(INBOX), 'legacy stdio notification');
+  assert.equal((await read(legacy, INBOX)).items.length, 2);
+  await legacy.unsubscribeResource({ uri: INBOX });
+  console.log('ok - two independent stdio clients, one gateway, modern event delivery, cancellation and live reads');
 } finally {
-  try { await client.close(); } catch { /* already closed */ }
+  await Promise.all([reader.client.close(), writer.client.close(), legacy.close()]);
+  await gateway.close();
   await rm(dir, { recursive: true, force: true });
 }
-
-if (failures > 0) {
-  console.error(`mcp-server stdio: ${failures} check(s) failed`);
-  process.exit(1);
-}
-console.log('mcp-server stdio: all checks passed');

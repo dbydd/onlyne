@@ -9,6 +9,7 @@ import {
 import type { GatewayConfig, ServerConfig } from './config.js';
 import { FileStorage } from '@onlyne/im-gateway/storage';
 import { neighborRows } from '@onlyne/im-gateway';
+import { directGateway, GATEWAY_PATH } from '@onlyne/node-host';
 import { createMountService, MOUNTS_RESOURCE_PREFIX, type MountService, type MountTransport } from './mounts.js';
 import { t } from './gateway-text.js';
 
@@ -18,6 +19,7 @@ export type { MountService } from './mounts.js';
 
 export interface McpGateway {
   readonly node: OnlyneNode;
+  fetch(request: Request): Promise<Response>;
   readonly config: GatewayConfig;
   /** The MCP connections, one per configured server, keyed by resource id. */
   readonly connections: Map<string, McpConnection>;
@@ -47,11 +49,10 @@ export function nodeClock(): MaintenanceClock {
  */
 export interface McpGatewayOptions {
   log?: (message: string, fields?: Record<string, unknown>) => void;
-  /**
-   * RFC 0017 identity key. The CLI always supplies one; a programmatic caller may omit it and
-   * keep the keyless loopback binding the tests use.
-   */
+  /** RFC 0017 identity key for legacy signed discovery. */
   keys?: KeyHook;
+  /** Shared bearer credential for config.links only. */
+  gatewayToken?: string;
 }
 
 /** Maps the configuration's transport union onto the core connection contract. */
@@ -80,6 +81,9 @@ function serverOptionsOf(entry: ServerConfig): McpServerOptions {
 }
 
 export async function createMcpGateway(config: GatewayConfig, options: McpGatewayOptions = {}): Promise<McpGateway> {
+  if (!config.links && options.gatewayToken !== undefined) throw new OnlyneError('invalid_request', 'A gateway bearer token requires fixed links.');
+  if (config.links && options.keys) throw new OnlyneError('invalid_request', 'Fixed gateway links cannot be mixed with signatures.');
+  const direct = config.links && directGateway(config, config.links, options.gatewayToken);
   const owner: NodeId = config.node.id;
   const storage = new FileStorage(config.storage_path);
   const connections = new Map<string, McpConnection>();
@@ -153,7 +157,8 @@ export async function createMcpGateway(config: GatewayConfig, options: McpGatewa
       options.log?.('mcp.resources.cache.failed', { server, error: String(error) });
     }
   }
-  const base_url = `http://${config.server.bind}:${config.server.port}/onlyne/v3`;
+  const host = config.server.bind === '::1' ? '[::1]' : config.server.bind;
+  const base_url = 'http://' + host + ':' + config.server.port + (direct ? GATEWAY_PATH : '/onlyne/v3');
   const keys = options.keys;
   const authenticate = async (request: Request): Promise<Auth | null> => {
     const actor = request.headers.get('Onlyne-Actor');
@@ -210,10 +215,8 @@ export async function createMcpGateway(config: GatewayConfig, options: McpGatewa
   node = new OnlyneNode({
     node_id: owner,
     base_url,
-    // RFC 0017 §1: a keyed node advertises the scheme it authenticates with. The keyless
-    // binding stays for programmatic callers on loopback.
-    authentication: keys === undefined ? ['none'] : ['signature'],
-    plugins: { ...plugins, storage, resources },
+    authentication: direct?.authentication ?? (keys === undefined ? ['none'] : ['signature']),
+    plugins: { ...plugins, storage, resources, ...direct?.plugins },
     now: () => Date.now(),
     id: () => crypto.randomUUID(),
   });
@@ -285,12 +288,15 @@ export async function createMcpGateway(config: GatewayConfig, options: McpGatewa
     }
   }
 
+  const network = direct?.bind(node);
   return {
     node, config, connections, bridge, mounts: mountService,
+    fetch: request => network ? network.fetch(request) : node.fetch(request),
     status: () => mountService.status(),
     async stop(): Promise<void> {
       await mountService.stop();
       node.client.stopMaintenance();
+      await network?.close();
       await bridge.close();
       for (const connection of connections.values()) await connection.close();
     },

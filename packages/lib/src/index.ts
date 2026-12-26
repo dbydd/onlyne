@@ -1,4 +1,7 @@
 export type * from './types.ts';
+export type * from './board-types.ts';
+export { BoardService } from './board.ts';
+export { BOARD_ALIAS, BOARD_ID, BOARD_KINDS, BOARD_TEXT_LIMIT } from './board-input.ts';
 export { trustPhase } from './types.ts';
 export type { WorkRef } from './types.ts';
 export { OnlyneError } from './core.ts';

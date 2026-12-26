@@ -402,6 +402,8 @@ export function trustPhase(entry: Pick<TrustEntry, 'local_approved' | 'remote_ap
 export interface AdmissionContext {
   /** The peer's exchange stage, or undefined when the two nodes never exchanged keys. */
   trust(node: NodeId): Promise<TrustPhase | undefined>;
+  /** Read a handler at the same commit boundary as message admission. */
+  resourceHandler(ref: ResourceRef): Promise<NodeId | undefined>;
 }
 
 export interface Plugins {
@@ -440,6 +442,8 @@ export interface Plugins {
 }
 export interface NodeOptions {
   node_id: NodeId; base_url: string; plugins: Plugins;
+  /** Only gateways hosting an agent board opt into the private board routes. */
+  board?: import('./board-types.ts').BoardOptions;
   instance_id?: string; authentication?: string[];
   request_bytes?: number; retry_max_ms?: number; wait_ms?: number;
   /**

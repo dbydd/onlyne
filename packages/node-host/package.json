@@ -41,6 +41,10 @@
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"
     },
+    "./file-storage": {
+      "types": "./dist/file-storage.d.ts",
+      "default": "./dist/file-storage.js"
+    },
     "./types": {
       "types": "./dist/types.d.ts",
       "default": "./dist/types.js"
@@ -61,6 +65,8 @@
     "prepack": "bun run build"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "^4.2.0",
     "@onlyne/lib": "^3.2.0",
     "bonjour-service": "^1.4.4"
   },

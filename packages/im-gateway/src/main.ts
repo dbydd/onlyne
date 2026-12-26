@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { createLogger, createNodeKey, startNodeHost, type NodeHostOptions } from '@onlyne/node-host';
+import { createLogger, createNodeKey, GATEWAY_PATH, startNodeHost, type NodeHostOptions } from '@onlyne/node-host';
 import { resolveLocale, setLocale } from '@onlyne/node-host/i18n';
 import { dirname, join } from 'node:path';
 import { DEFAULT_WEBHOOK_PATH, loadConfig } from './config.js';
@@ -23,7 +23,7 @@ setLocale(resolveLocale(config.language));
 // On a terminal the TUI owns the screen, so log lines go to the ring it renders and to a file
 // beside the store; the ring alone would vanish with the process. ONLYNE_NO_TUI=1 means the
 // operator asked for the JSON stream on a real terminal, so stdout stays the log target.
-const toStdout = process.env.ONLYNE_NO_TUI === '1' || !(process.stdin.isTTY && process.stdout.isTTY);
+const toStdout = config.links !== undefined || process.env.ONLYNE_NO_TUI === '1' || !(process.stdin.isTTY && process.stdout.isTTY);
 const logger = createLogger(toStdout, 200, join(dirname(config.storage_path), 'gateway.log'));
 const { log, ring } = logger;
 // The advertised endpoint must carry the port the process actually bound, which is only
@@ -33,10 +33,9 @@ let handler: (request: Request) => Promise<Response> = async () =>
 const server = Bun.serve({ hostname: config.server.bind, port: config.server.port, fetch: request => handler(request) });
 config.server.port = server.port ?? config.server.port;
 
-// RFC 0017 §2: the identity key is load-or-create, so a restart keeps the fingerprint peers
-// already confirmed. A gateway that cannot hold a key does not run.
-const keys = await createNodeKey(config.node.id);
-const gateway: ImGateway = await createImGateway(config, { keys, log: logger });
+// Only older discovery-based configurations use a signing key.
+const auth = config.links ? { gatewayToken: process.env.ONLYNE_GATEWAY_TOKEN } : { keys: await createNodeKey(config.node.id) };
+const gateway: ImGateway = await createImGateway(config, { ...auth, log: logger });
 // One channel, one receive path, one port: a webhook channel's callback and the protocol endpoint
 // share the bound server, and every other path stays the library's. The QQ gateway socket needs
 // no path at all, so a configured `webhook_path` beside it addresses nothing. `/im/status` is the
@@ -50,7 +49,8 @@ handler = request => {
   return webhookPath !== undefined && pathname === webhookPath ? gateway.webhook(request) : gateway.fetch(request);
 };
 gateway.node.client.runMaintenance();
-const endpoint = `http://${config.server.bind}:${config.server.port}/onlyne/v3`;
+const address = config.server.bind === '::1' ? '[::1]' : config.server.bind;
+const endpoint = 'http://' + address + ':' + config.server.port + (config.links ? GATEWAY_PATH : '/onlyne/v3');
 // The host's status panel reads the channel's own view; the callback is display text only.
 const hostOptions: NodeHostOptions & { status?: () => Promise<string[]> } = {
   node: gateway.node,

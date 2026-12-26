@@ -1,4 +1,5 @@
 import { OnlyneError, type Json, type NodeId } from '@onlyne/lib';
+import { parseLinks, type GatewayLinks } from '@onlyne/node-host';
 import type { Locale } from '@onlyne/node-host/i18n';
 import { t } from './gateway-text.js';
 
@@ -49,6 +50,8 @@ export interface GatewayConfig {
   /** Directory inbound attachments are materialized under (RFC 0012 §9); unset keeps handles only. */
   media_dir?: string;
   channel: ChannelConfig;
+  /** Fixed gateway addresses, keyed by node id. Omit for legacy signed discovery. */
+  links?: GatewayLinks;
   /** Seed endpoints to observe at startup; discovery itself stays in lib. */
   peers?: string[];
   /**
@@ -194,6 +197,7 @@ export async function loadConfig(path: string, env: Record<string, string | unde
     ...(typeof raw.credentials_dir === 'string' && raw.credentials_dir.length > 0 ? { credentials_dir: raw.credentials_dir } : {}),
     ...(typeof raw.media_dir === 'string' && raw.media_dir.length > 0 ? { media_dir: raw.media_dir } : {}),
     channel,
+    ...(raw.links === undefined ? {} : { links: parseLinks(raw.links) }),
     ...(Array.isArray(raw.peers)
       ? { peers: raw.peers.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0) }
       : {}),

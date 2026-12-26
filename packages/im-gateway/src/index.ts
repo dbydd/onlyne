@@ -5,7 +5,7 @@ import {
   type Thread, type ThreadRef, type TraceEvent, type Transport,
 } from '@onlyne/lib';
 import { coordinateOf, createDriverBridge, resourceIdOf, type Connector, type ImEvent, type SendOutcome } from '@onlyne/im-core';
-import { leveled, type LeveledLog, type LogLine, type LogSink } from '@onlyne/node-host';
+import { directGateway, GATEWAY_PATH, leveled, type LeveledLog, type LogLine, type LogSink } from '@onlyne/node-host';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DEFAULT_WEBHOOK_PATH, type ChannelConfig, type GatewayConfig } from './config.js';
@@ -123,7 +123,7 @@ export interface ImGateway {
   readonly connector: Connector;
   /** Inbound path: one platform event enters the lib's dedup + pending queue, then the push fires. */
   receive(event: ImEvent): Promise<void>;
-  /** The endpoint's HTTP surface, exactly the library's: adoption happens inside the node. */
+  /** Serve the selected gateway binding. Adoption happens inside the node. */
   fetch(request: Request): Promise<Response>;
   /** The channel's inbound webhook (QQ), on the same port; a socket channel answers 404. */
   webhook(request: Request): Promise<Response>;
@@ -145,12 +145,10 @@ export interface ImGatewayOptions {
   factories?: Record<string, ConnectorFactory>;
   /** Replaces the HTTP transport; tests route peers in-process. */
   transport?: Transport;
-  /**
-   * RFC 0017: the node identity key. Supplied, the gateway signs every peer request, accepts
-   * only signed traffic and declares `signature`; omitted, it runs the loopback development
-   * binding that trusts a declared `Onlyne-Actor`. The CLI always supplies one.
-   */
+  /** RFC 0017 identity key for legacy signed discovery. */
   keys?: KeyHook;
+  /** Shared bearer credential for config.links only. */
+  gatewayToken?: string;
   /** The host's log. A logger from `createLogger` also carries the level entry points. */
   log?: LogSink;
 }
@@ -390,6 +388,14 @@ function stateReporter(platform: string, out: LeveledLog): StateReporter {
  * construction, resources.ts:159, so the resource accessor is lazy), then the node.
  */
 export async function createImGateway(config: GatewayConfig, options: ImGatewayOptions = {}): Promise<ImGateway> {
+  if (!config.links && options.gatewayToken !== undefined) throw new OnlyneError('invalid_request', 'A gateway bearer token requires fixed links.');
+  if (config.links && (options.keys || options.transport || config.peers?.length)) {
+    throw new OnlyneError('invalid_request', 'Fixed gateway links cannot be mixed with signatures, discovery or a custom transport.');
+  }
+  if (config.links && config.channel.webhook_path === GATEWAY_PATH) {
+    throw new OnlyneError('invalid_request', 'Use a separate path for the platform webhook.');
+  }
+  const direct = config.links && directGateway(config, config.links, options.gatewayToken);
   const out = leveled(options.log);
   const log = out.log;
   const storage: Storage = options.storage === 'memory' ? new MemoryStorage() : new FileStorage(config.storage_path);
@@ -504,7 +510,8 @@ export async function createImGateway(config: GatewayConfig, options: ImGatewayO
     await ensureConversationThread(ref, conversation);
     return ref;
   };
-  const base_url = `http://${config.server.bind}:${config.server.port}/onlyne/v3`;
+  const host = config.server.bind === '::1' ? '[::1]' : config.server.bind;
+  const base_url = 'http://' + host + ':' + config.server.port + (direct ? GATEWAY_PATH : '/onlyne/v3');
   const resolve = async (id: NodeId) => {
     if (id === owner) return { node_id: id, base_url };
     const target = await node.discovery.resolve(id);
@@ -532,6 +539,9 @@ export async function createImGateway(config: GatewayConfig, options: ImGatewayO
   };
   const plugins: Omit<Plugins, 'storage' | 'resources'> = {
     authenticate,
+    // An old thread membership or reply permit must not outlive an IM handover.
+    mayAdmit: async (actor, thread, view) => actor === owner || (thread.owner === owner && thread.id.startsWith('im-')
+      && await view.resourceHandler({ owner, id: thread.id.slice(3) }) === actor),
     maintenanceClock: nodeClock(),
     resolve,
     prepareResourceOperation: prepareOperation,
@@ -570,15 +580,17 @@ export async function createImGateway(config: GatewayConfig, options: ImGatewayO
   node = new OnlyneNode({
     node_id: owner,
     base_url,
-    ...(options.keys === undefined ? {} : { authentication: ['signature'] }),
+    authentication: direct?.authentication ?? (options.keys ? ['signature'] : []),
     plugins: {
       ...plugins, storage, resources: bridge,
+      ...direct?.plugins,
       ...(options.transport === undefined ? {} : { transport: options.transport }),
     },
     now: () => Date.now(),
     id: () => crypto.randomUUID(),
   });
 
+  const network = direct?.bind(node);
   const pusher = new EventPusher({
     client: () => node.client,
     storage,
@@ -644,7 +656,7 @@ export async function createImGateway(config: GatewayConfig, options: ImGatewayO
       await pusher.afterReceive(stored.resource_ref, stored);
     },
     async fetch(request: Request): Promise<Response> {
-      return node.fetch(request);
+      return network ? network.fetch(request) : node.fetch(request);
     },
     async webhook(request: Request): Promise<Response> {
       // The gateway socket and the signed callback are alternative receive paths: serving both
@@ -751,6 +763,7 @@ export async function createImGateway(config: GatewayConfig, options: ImGatewayO
     },
     async stop(): Promise<void> {
       node.client.stopMaintenance();
+      await network?.close();
       await platformConnector.stop();
     },
   };

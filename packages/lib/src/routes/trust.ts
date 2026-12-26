@@ -12,7 +12,7 @@ export async function trustRoutes(deps: RouteRequest): Promise<Response | undefi
     return respond(await contexts());
   }
 
-  if (path.length >= 1 && path[0] === 'trust' && trust !== undefined) {
+  if (path.length >= 1 && path[0] === 'trust' && deps.keys?.enabled && trust !== undefined) {
     if (path.length === 1) {
       expect(request, 'GET');
       return respond(await trust.list(auth));

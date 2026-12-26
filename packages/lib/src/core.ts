@@ -1,4 +1,4 @@
-import type { AdmissionContext, Auth, ErrorCode, Failure, Mutation, NodeId, NodeOptions, Page, PageOptions, Storage, Transaction, TrustEntry } from './types.ts';
+import type { AdmissionContext, Auth, ErrorCode, Failure, Mutation, NodeId, NodeOptions, Page, PageOptions, Resource, Storage, Transaction, TrustEntry } from './types.ts';
 import { trustPhase } from './types.ts';
 
 const statuses: Record<ErrorCode, number> = {
@@ -34,6 +34,9 @@ export function admissionView(tx: Transaction): AdmissionContext {
     async trust(node: NodeId) {
       const entry = await tx.get<TrustEntry>(key('trust', node));
       return entry === undefined ? undefined : trustPhase(entry);
+    },
+    async resourceHandler(ref) {
+      return (await tx.get<Resource>(key('resource', ref.owner, ref.id)))?.binding.handler;
     },
   };
 }

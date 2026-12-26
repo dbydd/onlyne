@@ -12,8 +12,10 @@ import { FetchTransport } from './transport.ts';
 import { composeResolver } from './resolve.ts';
 import { createHttpHandler } from './http.ts';
 import { HistoryService } from './history.ts';
+import { BoardService } from './board.ts';
 
 export class OnlyneNode {
+  readonly board?: BoardService;
   readonly threads: ThreadService;
   readonly messages: MessageService;
   readonly history: HistoryService;
@@ -54,12 +56,13 @@ export class OnlyneNode {
     this.domains = new DomainService(ctx);
     this.transport = transport;
     this.client = new OnlyneClient(ctx, transport, this.messages, this.threads, this.resources, this.domains, this.trust);
+    if (options.board) this.board = new BoardService(ctx, this.client, transport, options.board);
     this.trust.bindLoop(this.client);
     this.messages.bindLoop(this.client);
     this.threads.bindLoop(this.client);
     this.fetch = createHttpHandler({
       ctx, threads: this.threads, messages: this.messages, resources: this.resources, domains: this.domains, discovery: this.discovery,
-      keys: this.keys, trust: this.trust,
+      keys: this.keys, trust: this.trust, board: this.board,
     });
   }
 }

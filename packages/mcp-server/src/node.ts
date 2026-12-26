@@ -1,12 +1,14 @@
 import {
-  MemoryStorage, OnlyneError, OnlyneNode, type Auth, type Json, type KeyHook, type MaintenanceClock,
-  type NodeId, type Plugins, type Storage, type Transport,
+  MemoryStorage, OnlyneError, OnlyneNode, type BoardService, type KeyHook,
+  type MaintenanceClock, type Plugins, type Storage, type Transport,
 } from '@onlyne/lib';
-import { FileStorage } from '@onlyne/im-gateway/storage';
-import { neighborRows } from '@onlyne/im-gateway';
-import type { LogSink } from '@onlyne/node-host';
-import type { McpServerConfig } from './config.ts';
-import { t } from './server-text.ts';
+import { FileStorage } from '@onlyne/node-host/file-storage';
+import { SqliteStorage } from '@onlyne/node-host/store';
+import { directGateway, GATEWAY_PATH, type LogSink } from '@onlyne/node-host';
+import { randomBytes } from 'node:crypto';
+import { boardLinks, DEFAULT_NODE_ID, isMountOperation, type McpServerConfig } from './config.ts';
+import { mountAction } from './mounts.ts';
+import { openDirectory } from './directory.ts';
 
 export function nodeClock(): MaintenanceClock {
   return {
@@ -15,10 +17,17 @@ export function nodeClock(): MaintenanceClock {
   };
 }
 
+export function localUrl({ bind, port }: McpServerConfig['server']): string {
+  return 'http://' + (bind === '::1' ? '[::1]' : bind) + ':' + port;
+}
+
 export interface OnlyneHost {
   readonly node: OnlyneNode;
-  readonly config: McpServerConfig;
+  readonly board: BoardService;
+  readonly config: McpServerConfig & { node: { id: string } };
   readonly storage: Storage;
+  readonly directory: Awaited<ReturnType<typeof openDirectory>>;
+  readonly network?: ReturnType<ReturnType<typeof directGateway>['bind']>;
   stop(): Promise<void>;
 }
 
@@ -26,74 +35,101 @@ export interface OnlyneHostOptions {
   storage?: 'memory' | 'disk';
   transport?: Transport;
   keys?: KeyHook;
+  gatewayToken?: string;
   log?: LogSink;
 }
 
-/**
- * An Onlyne node the MCP server drives. Tools call `threads` / `messages` / `client` on this
- * object; stdio is only the MCP transport, not a substitute for the node's HTTP peer surface.
- */
+async function gatewayId(storage: Storage): Promise<string> {
+  return storage.transaction(async tx => {
+    const saved = await tx.get<string>('board/node');
+    if (saved) return saved;
+    // Retain the implicit owner of pre-existing journals and peer links.
+    const existing = await tx.get('board/head') !== undefined || await tx.get('board/directory') !== undefined;
+    const id = existing ? DEFAULT_NODE_ID : 'urn:onlyne:gateway:' + randomBytes(6).toString('hex');
+    await tx.put('board/node', id);
+    return id;
+  });
+}
+
+/** A gateway owns the store and the network identity. All of its MCP bindings share this instance. */
 export async function createOnlyneHost(config: McpServerConfig, options: OnlyneHostOptions = {}): Promise<OnlyneHost> {
-  const storage: Storage = options.storage === 'memory' ? new MemoryStorage() : new FileStorage(config.storage_path);
-  const owner: NodeId = config.node.id;
-  const base_url = `http://${config.server.bind}:${config.server.port}/onlyne/v3`;
+  if (config.resources?.some(m => !m.operations.every(isMountOperation))) {
+    throw new OnlyneError('invalid_request', 'Mounted services must use dedicated operations.');
+  }
+  const links = boardLinks(config);
+  if (links && (options.keys || options.transport)) throw new OnlyneError('invalid_request', 'Direct links own their transport.');
+  const storage = options.storage === 'memory' ? new MemoryStorage() : config.storage_format === 'json'
+    ? new FileStorage(config.storage_path) : new SqliteStorage(config.storage_path);
+  try {
+    const id = config.node.id ?? (options.keys ? DEFAULT_NODE_ID : await gatewayId(storage));
+    return await bindHost({ ...config, node: { id } }, options, storage, links);
+  } catch (error) {
+    if (storage instanceof SqliteStorage) storage.close();
+    throw error;
+  }
+}
+
+async function bindHost(config: OnlyneHost['config'], options: OnlyneHostOptions, storage: Storage,
+  links: ReturnType<typeof boardLinks>): Promise<OnlyneHost> {
+  const direct = options.keys || options.transport ? undefined : directGateway(config, links ?? {}, options.gatewayToken);
+  if (direct && config.server.public_url && !options.gatewayToken) throw new OnlyneError('invalid_request', 'Public links require ONLYNE_GATEWAY_TOKEN.');
+  const owner = config.node.id;
+  const base_url = config.server.public_url ?? localUrl(config.server) + (direct ? GATEWAY_PATH : '/onlyne/v3');
   let node: OnlyneNode;
-  const authenticate = async (request: Request): Promise<Auth | null> => {
-    const actor = request.headers.get('Onlyne-Actor');
-    if (actor === null || actor.length === 0) return null;
-    if (actor === owner) throw new OnlyneError('forbidden', t('error.claimIdentity'));
-    return { actor };
-  };
-  const plugins: Omit<Plugins, 'storage'> = {
-    authenticate,
+  const plugins: Plugins = {
+    storage,
+    // No private protocol access on a standalone board. Fixed links install their own binding below.
+    authenticate: async () => null,
     maintenanceClock: nodeClock(),
     resolve: async id => {
-      const target = id === owner ? { node_id: id, base_url }
-        : await node.discovery.resolve(id).catch(async error => {
-            const failure = error instanceof OnlyneError ? error.error : undefined;
-            if (failure?.code !== 'not_found' && failure?.code !== 'unavailable') throw error;
-            const entry = await node.trust.entry(id);
-            if (entry === undefined || entry.state !== 'trusted' || entry.base_url.length === 0) throw error;
-            return { node_id: id, base_url: entry.base_url };
-          });
-      return { ...target, headers: { 'Onlyne-Actor': owner } };
+      if (id === owner) return { node_id: id, base_url };
+      return node.discovery.resolve(id).catch(async error => {
+        if (!(error instanceof OnlyneError) || !['not_found', 'unavailable'].includes(error.error.code)) throw error;
+        const entry = await node.trust.entry(id);
+        if (!entry || entry.state !== 'trusted' || !entry.base_url) throw error;
+        return { node_id: id, base_url: entry.base_url };
+      });
     },
     domainCandidates: domain_id => node.discovery.candidates(domain_id),
-    neighbors: () => neighborRows(node, owner),
-    executionContexts: async () => (config.contexts ?? ['main']).map(alias => ({
-      alias, summary: t('context.summary'), state: 'idle',
-    })) as Json,
-    ...(options.keys === undefined ? {} : { keys: options.keys }),
-    decide: () => { throw new OnlyneError('decision_unavailable', t('error.decide')); },
-    inboundThread: async () => true,
+    allow_loopback: true,
+    keys: options.keys, trust_seeds: config.trust_seeds, transport: options.transport,
+    ...direct?.plugins,
+    decide: async input => mountAction(config.resources ?? [], input),
+    inboundThread: async actor => config.board.sources?.some(s => s.node === actor) ?? false,
+    handoverProbe: async (probe, sender) => probe.resource.owner === sender && (
+      config.board.sources?.some(s => s.node === sender)
+      || config.resources?.some(m => m.owner === sender && m.id === probe.resource.id)
+    ) ? { answer: 'accept', cursor: probe.cursor } : { answer: 'reject', reason: 'unconfigured_source' },
     runtime: {
       notify: event => {
-        if (event.event !== 'trust') return;
-        options.log?.('onlyne.trust', {
+        if (event.event === 'trust') options.log?.('onlyne.trust', {
           node: event.entry.node_id, phase: event.phase, fingerprint: event.entry.fingerprint,
         });
       },
       supports: async plan => plan.response !== 'await',
-      inject: async () => ({ context: owner, consumed: true, outcome: 'delivered' }),
+      inject: async entry => {
+        const accepted = await node.board!.ingest(entry);
+        if (!accepted) options.log?.('onlyne.board.ignored', { sender: entry.authenticated_author });
+        return { context: owner, consumed: true, outcome: accepted ? 'delivered' : 'skipped' };
+      },
     },
   };
   node = new OnlyneNode({
-    node_id: owner,
-    base_url,
-    ...(options.keys === undefined ? {} : { authentication: ['signature'] }),
-    plugins: {
-      ...plugins, storage,
-      ...(options.transport === undefined ? {} : { transport: options.transport }),
-    },
-    now: () => Date.now(),
-    id: () => crypto.randomUUID(),
+    node_id: owner, base_url, board: config.board, plugins,
+    authentication: direct?.authentication ?? (options.keys ? ['signature'] : []),
+    now: () => Date.now(), id: () => crypto.randomUUID(),
   });
-  // The clock is always supplied, so the maintenance ring belongs to this host (lib contract §4).
+  const directory = await openDirectory(config, node.board!, storage, direct);
+  const network = direct?.bind(node);
   node.client.runMaintenance();
   return {
-    node, config, storage,
-    async stop(): Promise<void> {
+    node, board: node.board!, config, storage, directory, network,
+    async stop() {
       node.client.stopMaintenance();
+      await directory.close();
+      await network?.close();
+      await node.board!.close();
+      if (storage instanceof SqliteStorage) storage.close();
     },
   };
 }

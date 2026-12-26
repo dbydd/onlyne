@@ -1,0 +1,5 @@
+# Optional. Use this only when no other MCP Pulse process watches the Codex inbox.
+[mcp_servers.pulse_observer]
+command = "node"
+args = ["/absolute/path/to/agy-mcp-pulse/dist/server.mjs"]
+enabled_tools = ["pulse_upstream_connect", "pulse_resource_watch"]

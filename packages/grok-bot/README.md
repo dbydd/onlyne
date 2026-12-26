@@ -261,10 +261,7 @@ The path is `reply_path` (default `/grok/reply`). It uses the same sender key as
 webhook. The node sends the message under its own identity with `response: none`. This path is
 a host surface; `/onlyne/v3` is unchanged.
 
-For a richer outbound surface — listing inbox, threads, neighbors, resources — run
-`@onlyne/mcp-server` beside this node. That is a **separate process with its own node id and
-store**. Multi-bot fan-out on this account is isolated by grok-bot threads; MCP tools read the
-MCP node's own store unless the two identities are later unified.
+[The Onlyne board](../mcp-server/README.md) runs independently. It has its own node identity and data, and exposes board topics through MCP. Starting it alongside Grok Bot does not grant access to this account's conversations.
 
 ## Status
 

@@ -1,6 +1,8 @@
 # RFC 0016：SystemOne 的判定上下文
 
-状态：Draft。本文定义 SystemOne 决策服务的输入契约与权限边界。消息工具保持 `msg({ delivery_kind, msg, meta })`。上下文包属于插件内部数据，不增加模型工具参数或网络消息字段。来源清单、字段布局、装配预算与情景评测方法属于软件设计，在 [SystemOne 判定上下文设计](../design/omp/systemone-context.md) 中维护，不入本文。
+看板的 SystemOne 只解释显式操作和结构化引用，见 [RFC 0020](0020-board.md)。本文讨论通用投递与旧运行时接入。
+
+状态：Draft。本文定义 SystemOne 决策服务的输入契约与权限边界。消息工具保持 `msg({ delivery_kind, msg, meta })`。上下文包属于插件内部数据，不增加模型工具参数或网络消息字段。来源清单、字段布局、装配预算与情景评测方法属于软件设计，在 [SystemOne 判定上下文设计](../../archive/v3-plugins/docs/design/omp/systemone-context.md) 中维护，不入本文。
 
 ## 1. 决策归属
 
@@ -22,7 +24,7 @@ SystemOne 可以看见权限、宿主状态和等待证据。看见事实不意�
 
 决策模型不需要看到秘密。认证材料由宿主使用，输入中只提供认证身份和授权事实。跨节点收到的消息 MUST NOT 借“补充上下文”取得本地用户的私有历史。
 
-来源清单、来源标记的具体字段、OMP 读取适配器及其已观察限制见 [SystemOne 判定上下文设计](../design/omp/systemone-context.md) 第 2 节与 [OMP 宿主接口参考](../references/omp-extension-api.md)。
+来源清单、来源标记的具体字段、OMP 读取适配器及其已观察限制见 [SystemOne 判定上下文设计](../../archive/v3-plugins/docs/design/omp/systemone-context.md) 第 2 节与 [OMP 宿主接口参考](../references/omp-extension-api.md)。
 
 ## 3. 分任务构造上下文
 
@@ -30,7 +32,7 @@ SystemOne 可以看见权限、宿主状态和等待证据。看见事实不意�
 
 布局 MUST 说明该判定点需要的判断对象与各类材料的用途及来源，至少覆盖：出站意图与目标、回复与补充的原消息选择、入站动作与执行上下文、上下文选择、补充与新建子代理、thread、域、资源、恢复、todo。
 
-字段级布局、问题模板与材料组织见 [SystemOne 判定上下文设计](../design/omp/systemone-context.md) 第 3 节。todo 的持久写入归宿主插件，库只暴露可恢复的本地记录（出站证据与消费记录），接口与宿主职责见 [《lib 宿主契约》](../contracts/lib-host.md) §9、§11。
+字段级布局、问题模板与材料组织见 [SystemOne 判定上下文设计](../../archive/v3-plugins/docs/design/omp/systemone-context.md) 第 3 节。todo 的持久写入归宿主插件，库只暴露可恢复的本地记录（出站证据与消费记录），接口与宿主职责见 [《lib 宿主契约》](../contracts/lib-host.md) §9、§11。
 
 ## 4. 装配与执行契约
 

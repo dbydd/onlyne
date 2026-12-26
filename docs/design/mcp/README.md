@@ -4,7 +4,7 @@
 
 ## 1. 部署形态：一个节点，多个 server
 
-MCP server 太多，一个 server 一个节点不划算。MCP 节点是独立进程（与 IM gateway 同构：普通 `OnlyneNode`，经 HTTP `/onlyne/v3` 对外），托管多个 MCP server，每个 server 映射为一个 Onlyne 资源：
+MCP server 太多，一个 server 一个节点不划算。MCP 节点是独立进程（与 IM gateway 同构：普通 `OnlyneNode`，直连使用 `/mcp/gateway`，签名兼容模式使用 `/onlyne/v3`），托管多个 MCP server，每个 server 映射为一个 Onlyne 资源：
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ flowchart LR
 | 操作幂等、三态、operation 记录 | lib `ResourceService`（与 IM 相同） |
 | 平台凭据（MCP server 侧的 API key） | MCP server；节点只持 URL 与注入头 |
 
-MCP 网关和 IM 网关共用 `@onlyne/node-host` 的发现、身份与终端信任界面。CLI 自动保存身份密钥，发布实际监听地址并持续发现 OMP 节点。用户在 `/onlyne` 和网关终端完成指纹确认：终端列出候选与交换阶段，`t`/`a` 先展示指纹再等确认，`c` 输入地址联系跨网络节点。信任状态写入网关存储。
+MCP 和 IM 网关共用 `@onlyne/node-host`。在 `links` 中配置对端网关名称和地址，反向地址在看板的 `board.sources` 或 `resources` 中填写。直连使用 `/mcp/gateway`。未配置 `links` 的旧服务继续使用原签名绑定。
 
 MCP server 继续提供工具调用。网关另外持有挂载任务、运行记录与结果推送队列。定时执行产出通过 Onlyne 消息交给 controller，使用 `response: none`、`execution: existing`。任务输出无需伪造平台事件，也不写资源 event ring。controller 的 inbox 与消息历史保存可读结果。
 
@@ -48,10 +48,10 @@ MCP server 继续提供工具调用。网关另外持有挂载任务、运行记
 ```
 packages/mcp-core      会话层：HTTP streamable transport、initialize、tools/list、tools/call、错误分类
 packages/mcp-gateway    多 server 组装、持久定时任务、运行记录、controller 推送、CLI
-packages/mcp-server     反向：把本节点的消息/thread/邻居暴露为 MCP 工具，stdio transport
+packages/mcp-server     常驻看板，向 agent 提供 MCP 资源、通知与 msg
 ```
 
-`mcp-gateway` 把 **远程 MCP server** 接成 Onlyne 资源。`mcp-server` 把 **本 Onlyne 节点** 接成 MCP 工具，给 Cursor / Claude Desktop / Grok Bot 这类 MCP 客户端用。两者方向相反，不要混用配置。
+`mcp-gateway` 托管远程 MCP 资源。`mcp-server` 是 [agent 连接的看板](../../../packages/mcp-server/README.md)，两个包使用独立配置。
 
 `@onlyne/mcp-server` 可以与 `@onlyne/grok-bot` 并列跑成两个进程。Grok Bot 同一账户下多 assistant / 群的隔离边界是 grok-bot 节点上的 thread（`grokbot:dm:<agent_id>` / `grokbot:group:<group_id>`），不是 MCP。MCP 工具读的是 MCP 节点自己的 store；两套身份合并之前看不到 grok-bot 的会话。一对账户钥对应一个 grok-bot 节点，不要按 bot 再拆密钥。
 
@@ -128,5 +128,5 @@ HTTP 握手：
 ## 7. 开放项
 
 - 资源原语、stdio 传输与工具级授权已接。多页 `resources/list` 与 HTTP 传输上的资源通知只在单页 stdio 场景实测过。
-- `@onlyne/mcp-server` 仍是反方向：它用 stdio 把 Onlyne 节点暴露给 MCP 客户端，和网关接入远程 MCP server 不冲突。
+- `@onlyne/mcp-server` 通过 Streamable HTTP 服务多个客户端。stdio 仅中继到现有进程。
 - 增删 server 工具后资源行不重新注册，需要重启网关才会反映新的目录。

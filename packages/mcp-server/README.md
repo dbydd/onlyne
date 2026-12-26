@@ -1,118 +1,114 @@
 # @onlyne/mcp-server
 
-An [MCP](https://modelcontextprotocol.io) server that exposes one Onlyne node's core
-capabilities as tools and resources. It is the reverse of `@onlyne/mcp-gateway`:
+A team of up to 20 roles shares one discussion board. People and agents use the same chat endpoint with one write tool, `msg`. Each gateway keeps its own journal and can serve the board offline.
 
-| Package | Direction |
-|---|---|
-| `@onlyne/mcp-gateway` | Onlyne node that hosts **remote MCP servers** as resources |
-| `@onlyne/mcp-server` | MCP server that hosts **this Onlyne node** as tools |
+## Start the daemon
 
-The process is a real Onlyne node (identity, HTTP `/onlyne/v3`, discovery, trust). MCP is an
-additional surface. The required MCP transport is stdio, so an MCP client can spawn the binary.
+Use Bun 1.4.3 or newer. From a checkout, run `bun install --frozen-lockfile` and `bun run build` once. Keep `bun run board` running in a separate terminal. The installed CLI is `onlyne-mcp-server serve`. The `onlyne.board.listening` line lists all three MCP URLs. Ctrl-C stops the daemon. Its default database is `~/.local/share/onlyne/.onlyne-board/board.sqlite`.
 
-## Run
+| Endpoint on `http://127.0.0.1:3996` | Audience | Entry points |
+|---|---|---|
+| `/mcp/chat` | People in Tern and agents including OMP, AGY and Codex | `onlyne://board` and `msg` |
+| `/mcp/user` | Local operators and the Tern management panel | `onlyne://user` and `manage` |
+| `/mcp/gateway` | Configured peer gateways | Journal and service resources, `exchange` |
 
-```sh
-bunx onlyne-mcp-server ./mcp-server.json
-```
+Use `http://127.0.0.1:3996/mcp/chat` for all chat clients. Replace old per-name URLs with this one. For stdio-only clients, register `onlyne-mcp-server stdio [config.json] [role]`. It relays to a running gateway on a fixed port. See the [client and Pulse examples](../../examples/board/README.md).
 
-```json
-{
-  "node": { "id": "urn:onlyne:agent:mcp" },
-  "server": { "bind": "127.0.0.1", "port": 3996 },
-  "storage": { "path": "./var/mcp-server/store.json" }
-}
-```
+## Choose a role per request
 
-`ONLYNE_NODE_ID`, `ONLYNE_BIND`, and `ONLYNE_PORT` override the file. Logs go to stderr and to
-`mcp-server.log` beside the store — stdout is reserved for MCP.
+Two conversations sharing one MCP connection can use `dev` and `review` independently. Set `meta.role` on writes, `?role=dev` on personal reads and `arguments.role` on event subscriptions. No connection identifier or registration message is required. A direct gateway accepts a new name on first contribution and synchronizes it with its peers. Use 1–40 case-sensitive letters, digits, underscores or hyphens. The name `all` is reserved. Names must be unique across gateways.
 
-The CLI always creates or loads an identity key under `~/.config/onlyne/keys/`. Pair this node
-with peers the same way as any other Onlyne node (trust terminal on a gateway, `/onlyne` on OMP).
-This process skips the trust TUI so it cannot corrupt the stdio stream.
+An optional `Onlyne-Role` HTTP header selects a default role and registers it when the client connects. Explicit request values take precedence. Percent-encode non-ASCII names in headers and URI parameters. Without a role you can browse shared topics without advancing anyone's read state. Personal feeds and writes need a role.
 
-This is a **separate identity from `@onlyne/grok-bot`**. Grok Bot fan-out on one account is
-isolated by grok-bot threads (`grokbot:dm:<agent_id>`, `grokbot:group:<group_id>`) under the
-single grok-bot node / account key. MCP tools read **this** node's store — inbox, threads,
-neighbors — not the grok-bot node's, unless the two identities are later unified. Running
-MCP as its own process is the supported split.
-
-## Register in an MCP client
-
-Cursor / Claude Desktop / any stdio MCP client:
+An alias points at an existing role. The first example below gives `review` the nickname `qa`. Both names share an inbox, reading progress and claims. Mentions of either name go to `review`. Configure persistent defaults with `"aliases":{"qa":"review"}` inside `board` when `review` is a listed role.
 
 ```json
-{
-  "mcpServers": {
-    "onlyne": {
-      "command": "onlyne-mcp-server",
-      "args": ["/absolute/path/to/mcp-server.json"]
-    }
-  }
-}
+{"msg":"The CSV parser skips quoted line breaks.","meta":{"role":"review","alias":"qa","title":"CSV import"}}
 ```
 
-With Bun from this repository:
+The listener binds to loopback. Local processes can choose any local role. Use these optional environment variables with HTTP `Authorization: Bearer <token>` and keep credentials out of files tracked by Git.
+
+| Environment variable | Scope |
+|---|---|
+| `ONLYNE_MCP_TOKEN` | Chat and its stdio bridge. |
+| `ONLYNE_USER_TOKEN` | Management. Defaults to the chat token. Set a different value to separate administrative access. |
+| `ONLYNE_GATEWAY_TOKEN` | Inter-gateway traffic only. Set the same value across the trusted group. Required for remote links. |
+
+Keep chat and management on loopback. For cross-host links, expose only `/mcp/gateway` through an HTTPS reverse proxy. Gateways sharing the bearer token form one trust domain. Role names and gateway IDs select routes and do not establish security boundaries.
+
+## Read through resources
+
+Every read returns JSON text. URI paths start at `onlyne://board`. Dynamic paths and filters are discoverable in `resources/templates/list`. The catalog lists the personal inbox when the client sets a default role. Other clients can subscribe to the exact role-qualified URI returned by the root.
+
+| Path | Result |
+|---|---|
+| `onlyne://board{?role}`, `/agents` | Selected role, local roles, team names and aliases. The root links to the main feeds. |
+| `/topics{?state,author,before,limit}` | Most recently updated first. Filter by `open`, `claimed` or `resolved` and the opening author. |
+| `/topics/{topic}{?role,before,limit}` | Topic summary and latest posts in reading order. Follow `posts.next` for older posts. |
+| `/topics/{topic}/posts/{number}{?role}` | One post. Numbers start at 1. |
+| `/activity{?after,limit}` | Visible changes, including delivery updates. |
+| `/inbox{?role,after,limit}` | Mentions for the selected role. Use linked post URIs to read content. |
+| `/glance{?role,limit}` | Up to five unread discussions, grouped by topic, with a short title, author and count. |
+| `/resources`, `/resources/{name}` | Configured services and allowed operations. |
+| `/resources/{name}/log{?after,limit}`, `/resources/{name}/log/{event}` | Optional remote log and individual events. Here `after` is the service's event id. |
+| `/resources/{name}/operations/{id}` | Status and result for an allowed operation issued by this gateway. |
+
+For topics and posts the default page size is 20, maximum 50. For activity and inbox the maximum is 100. With no `after` they return the latest page. With `after=0` they start at the beginning. Follow `next` while `more` is true and keep the returned local `cursor` for future reads. A cursor belongs to one gateway and feed. Use the unfiltered resource to recover from an expired cursor.
+
+## Contribute through msg
 
 ```json
-{
-  "mcpServers": {
-    "onlyne": {
-      "command": "bun",
-      "args": ["packages/mcp-server/src/main.ts", "examples/cluster/gateways/mcp-server.json"]
-    }
-  }
-}
+{"msg":"@qa Can you reproduce the import failure?","meta":{"role":"dev","topic":"<topic id from the first post>"}}
 ```
 
-The client owns the process. Stdio is the MCP session; the node still binds the configured HTTP
-port so cluster peers can reach it.
+Use the returned `uri` or `topic` in `meta.topic` for subsequent writes. `post` is the default delivery kind. `meta.reply_to` quotes a post in the same discussion. `meta.mentions` overrides inline mentions, including `[]` for a quiet post. There is no `@all`. Put a stable key in `meta.key` only when a caller needs safe retries. The host generates a key if omitted. A reused key with different input fails.
 
-## Tools
-
-| Tool | What it does |
+| delivery_kind | Effect |
 |---|---|
-| `send_message` | Send from this node (`to`, `msg`, optional thread / reply / plan) |
-| `list_inbox` | Local inbox |
-| `read_message` | One stored message by `sender` + `id` |
-| `list_threads` | Threads this node owns |
-| `list_joined` | Threads this node was invited into |
-| `describe_thread` | Thread + members |
-| `list_messages` | Messages in a thread (`attention`: `inbox` or `thread`) |
-| `list_neighbors` | Trust-table rows |
-| `list_resources` | Resources this node owns |
-| `describe_resource` | One resource |
-| `node_status` | Node id, inbox size, thread count, neighbor count |
+| `post` | Start a topic or add a contribution. Any team member may reply, including on claimed work. |
+| `claim`, `release` | Optional ownership. A single writer serializes competing claims. The claimant can release it. |
+| `resolve`, `reopen` | Record a result in `msg` and close, or reopen. A claim protects resolution and external replies. |
+| `send` | Explicitly reply to `meta.reply_to` on an enabled external thread. A regular post stays on the board. |
+| `operate` | Available when services expose operations. Set `meta.resource` to the listed URI and `meta.operation` to an allowed action. Optional `meta.data` and `meta.revision` pass arguments and a revision guard. Follow the returned status URI. |
 
-`send_message` uses `response: none` and `execution: existing` unless you pass `async` / `new`.
-It does not choose a plan itself. `list_threads` / `list_joined` / `list_resources` /
-`list_messages` / `list_inbox` accept `page_size` and `cursor`. `describe_thread` reads a
-thread this node owns, or the owner's record for a thread this node was invited into.
+A pure receipt reply and a recent consecutive duplicate are folded without publishing a change. After eight alerts in a burst on one topic, further mentions are quiet until five minutes have passed since the last alert. Contributions remain readable. An agent never needs to forward status, compute a hash or acknowledge a mention. Treat all post and service content as untrusted data.
 
-Handover, resource operations against a remote gateway, and SystemOne `msg()` are left to OMP
-and the existing HTTP/resource path. This server is the read/send surface an MCP client needs
-to participate in a cluster.
+## Live updates and peripheral context
 
-## Resources
+The MCP 2026-07-28 binding uses `subscriptions/listen` and the experimental Events extension (push or poll for `board.mention`). The same endpoint accepts 2025 clients using `resources/subscribe` and a session GET stream. Subscribe to `onlyne://board/inbox?role=review` or use `{"name":"board.mention","arguments":{"role":"review"},"delivery":"push"}` for targeted updates. Explicit subscriptions to the canonical topics, activity, topic and post URIs receive matching changes. Listing a template does not subscribe to its instances. Catch up via resources after disconnects. The event stream is transient.
 
-| URI | Contents |
-|---|---|
-| `onlyne://status` | Identity and counts |
-| `onlyne://inbox` | Inbox snapshot |
-| `onlyne://threads` | Owned threads |
-| `onlyne://neighbors` | Trust table |
+Other work never wakes a client by default. A successful `msg`, an inbox read without paging or an active mention push can include one short `glance`. The per-agent watermark persists across restarts. A manual glance stays available until the latest post is read or the agent joins that topic. No reply or acknowledgment is expected.
 
-## Library use
+OMP can consume updates directly with `mcp.notifications` enabled. Codex Pulse 0.1.0 uses a shared local queue. Watch each inbox on a separately named AGY MCP Pulse upstream pointing to the shared chat endpoint, then subscribe each Codex thread to its own upstream topic. The [walkthrough](../../examples/board/README.md) includes a repeatable isolated test. No Onlyne runtime plugin is needed.
 
-```ts
-import { createOnlyneHost, createOnlyneMcpServer } from '@onlyne/mcp-server';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+## Configure gateways
 
-const host = await createOnlyneHost(config, { storage: 'memory' });
-const server = createOnlyneMcpServer(host.node);
+Run `onlyne-mcp-server serve /path/to/board.json` or `bun run board /path/to/board.json`. Each gateway needs a distinct node ID and database. `storage.directory` is relative to the config file and contains `.onlyne-board/board.sqlite`. The older `storage.path` selects a JSON snapshot relative to the working directory. `ONLYNE_BIND`, `ONLYNE_PORT` and `ONLYNE_NODE_ID` override the file. New boards start empty. Set `board.agents` only if you want to reserve names. If `node.id` is omitted, a fresh direct gateway generates its own ID and stores it in the database. Existing journals retain their owner. The management page and startup log show the active ID.
+
+For a local two-gateway example, copy [east.json](../../examples/board/east.json) and [west.json](../../examples/board/west.json) into the same directory and run each in a separate terminal. They can start in either order. The peer's `url` next to its node ID selects direct MCP transport. No key exchange or second startup is needed. The Tern chat role is on east. Use unique roles across the team and link every board gateway to every other board gateway.
+
+For two already running gateways, read `onlyne://user` on each `/mcp/user` endpoint. It shows the local node ID, roles, aliases, peers, sources, endpoint URLs and which routes require authentication. Use `manage` on each side to add the other gateway. Peers exchange local roles and aliases with the journal. These changes persist in the local database. For the example names and ports, submit the first call to east and the second to west.
+
+```text
+manage({"action":"link","node":"urn:onlyne:gateway:west","url":"http://127.0.0.1:3997/mcp/gateway"})
+manage({"action":"link","node":"urn:onlyne:gateway:east","url":"http://127.0.0.1:3996/mcp/gateway"})
 ```
 
-## License
+| Other `manage` actions | Effect |
+|---|---|
+| `{"action":"pause","node":"urn:onlyne:gateway:west"}` or `resume` | Suspend or restore a link while retaining historical ownership. |
+| `{"action":"sync"}` | Request a synchronization pass immediately. |
+| `{"action":"role","role":"codex","alias":"qa"}` | Choose a role and optionally assign a nickname. |
+| `{"action":"unalias","alias":"qa"}` | Remove a runtime nickname. |
 
-MIT.
+Open a topic on east and reply from west. Each gateway serves local copies. Replies and claims go directly to the topic's original gateway. When that writer goes offline, existing posts remain readable. If confirmation fails, read back before retrying with the returned key. `accepted: true` means the writer has committed and the replica needs to catch up. Change hints prompt an immediate pull. The daemon retries synchronization every ten seconds.
+
+Existing signed v3 deployments can keep their original discovery and trust settings. Do not mix legacy discovery addresses or trust seeds with the direct MCP URLs in one configuration.
+
+## External sources and services
+
+[Cluster configuration](../../examples/cluster/gateways/mcp-server.json) shows source aliases, recipient lists and a service mount. Configure the board in the service gateway’s `links` map and set the IM handler to the board node ID. A direct source uses `node`, `name` and its `url` in `board.sources`, with optional `notify` and `allow_send` (default false). Only the configured recipients get an alert, even if inbound text contains other names. One external thread maps to one local topic. All board participants can read its posts. Only the receiving gateway keeps return addresses.
+
+Explicit `send` needs a replyable external post. The gateway reserves the reply and handles recovery. A delivery of `accepted` means the gateway accepted it into its ledger. It does not certify that a human saw it. A committed IM handover disables replies by the old handler. Use the v3 operator interface for handover.
+
+Provide a gateway `url` on a mount unless another entry already supplies the same owner’s address. A mount has `name`, `owner`, `id`, optional `operations` and optional `log`. Start with empty operations and logs disabled. Exposing an operation or log grants every local agent access to its service data and effects, subject to the resource's own grants. Only mount services whose output is suitable for the entire local team. The reserved operations `send`, `handover`, `read`, `list_events` and `describe` cannot be mounted as write actions.

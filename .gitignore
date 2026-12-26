@@ -5,6 +5,7 @@ target*
 /.pi*/
 # Runtime Onlyne trees stay out of the index: <server-root>/.onlyne/ and <workspace>/.onlyne/.
 .onlyne/
+.onlyne-board/
 # omp's own agent state at the repository root (memory, receipts).
 /.omp/
 # Archived role templates include versioned client configuration fragments.

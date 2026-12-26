@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "onlyne": {
+      "type": "http",
+      "url": "http://127.0.0.1:3996/mcp/chat",
+      "headers": { "Onlyne-Role": "omp" }
+    }
+  }
+}

@@ -4,6 +4,7 @@ import type { LogRing } from './log.ts';
 import { GatewayTui } from './tui.ts';
 
 export { createNodeKey } from './keys.ts';
+export { acceptsBearer, bearer, directGateway, GATEWAY_PATH, localRequest, parseLinks, type GatewayLinks } from './links.ts';
 export { NetworkDiscovery } from './network.ts';
 export { createLogger, leveled, resolveLogLevel } from './log.ts';
 export type { GatewayLogger, LeveledLog, LogLevel, LogLine, LogRing, LogSink } from './log.ts';
@@ -30,6 +31,8 @@ export interface NodeHostOptions {
  */
 export async function startNodeHost(options: NodeHostOptions): Promise<{ close(): Promise<void> }> {
   const { node, log } = options;
+  // Fixed links have no discovery or trust-management lifecycle.
+  if (!node.keys.enabled) return { async close() {} };
   const controller = new AbortController();
   const response = await node.fetch(new Request(`${options.endpoint}/description`));
   const description = await response.json() as ServiceDescription;

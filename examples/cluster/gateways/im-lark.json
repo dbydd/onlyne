@@ -6,8 +6,8 @@
   "media_dir": "examples/cluster/var/im-lark/media",
   "channel": {
     "platform": "lark",
-    "assignee": "urn:onlyne:agent:dpdp",
+    "assignee": "urn:onlyne:gateway:board",
     "credential_file": "feishu"
   },
-  "peers": []
+  "links": { "urn:onlyne:gateway:board": "http://127.0.0.1:3996/mcp/gateway" }
 }

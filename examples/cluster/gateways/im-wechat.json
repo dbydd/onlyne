@@ -5,7 +5,7 @@
   "media_dir": "examples/cluster/var/im-wechat/media",
   "channel": {
     "platform": "wechat",
-    "assignee": "urn:onlyne:agent:dpdp"
+    "assignee": "urn:onlyne:gateway:board"
   },
-  "peers": []
+  "links": { "urn:onlyne:gateway:board": "http://127.0.0.1:3996/mcp/gateway" }
 }

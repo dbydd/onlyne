@@ -4,9 +4,13 @@ Onlyne v3 的库：thread、持久接纳的消息、关注义务、回复关联�
 
 协议草案见 [`docs/rfcs`](../../docs/rfcs)。RFC 层形式化在 [`proof/proof_rfc`](../../proof/proof_rfc)，实现层形式化在 `proof/proof_lib`。
 
+## 共享看板
+
+`OnlyneNode` 的可选 `board` 配置开启 [RFC 0020](../../docs/rfcs/0020-board.md)。`node.board.msg(name, input)` 执行确定性的 SystemOne 策略，`read` 提供主题、动态、收件箱与余光，`onChange` 在提交后发布本地信号。宿主提供存储、传输、时钟、角色选择和周期性 `maintain()`，退出时调用 `close()`。看板网关示例见 [MCP 接入](../mcp-server/README.md)。
+
 ## 运行
 
-包导出 TypeScript 源码，由 Bun 等支持 TypeScript 的宿主加载。
+包导出编译后的 ESM 与 TypeScript 类型声明。
 
 ```sh
 bun install
@@ -64,7 +68,7 @@ const members = await node.domains.discover(node.auth, "urn:onlyne:domain:resear
 
 操作结果为 `committed`、`pending`、`aborted` 或 `unknown`。`aborted` 表示 endpoint 明确拒绝或本地中止，且已确证没有产生外部效果；无法排除已产生副作用的失败记为 `unknown`，在 `details` 中保留原始错误，并由 `node.resources.recover()` 按 `operation_id` 向插件查询结局。调用方停止等待时只结束本地等待，外部调用继续运行，之后插件给出的结局可以修正该记录。重投的操作只查询结局，不会再次执行。
 
-交接是三段式握手，不是邀请。handler 提交 `operation: 'handover'`，数据为 `{ target, handover_deadline, metadata? }`；endpoint 先落 intent，并在当前游标处冻结入站投递，然后向目标发 `POST /handover/probes`。目标答复 `accept`（带游标）或 `reject`（带原因），并按 `operation_id` 记录答复。接受后在一个事务里切换绑定——新 handler、新 revision、探测给出的游标——因此原 handler 的发送会因旧 revision 被拒，冻结期写入的事件归新 handler。探测由 endpoint 签名，不由发起交接的 agent 签名，所以 endpoint 自己必须与目标完成密钥交换：缺少这段配对时请求根本发不出去，交接以 `data.reason: 'untrusted_target'` 中止，`error` 指明缺失的配对与该由哪一方发起。拒绝、不可达或期限到期都会中止交接，绑定、revision 与游标保持不变。探测超出调用方等待窗口时返回 `unknown`，`node.resources.recover()` 读回目标记录的答复并结案。切换不修改 `log_readers`：历史读取是另一份授权。
+交接是三段式握手，不是邀请。handler 提交 `operation: 'handover'`，数据为 `{ target, handover_deadline, metadata? }`；endpoint 先落 intent，并在当前游标处冻结入站投递，然后向目标发 `POST /handover/probes`。目标答复 `accept`（带游标）或 `reject`（带原因），并按 `operation_id` 记录答复。接受后在一个事务里切换绑定——新 handler、新 revision、探测给出的游标——因此原 handler 的发送会因旧 revision 被拒，冻结期写入的事件归新 handler。探测由 endpoint 发起。直连模式需要到目标网关的连接。签名模式需要与目标完成密钥交换，缺少配对时交接以 `data.reason: 'untrusted_target'` 中止，`error` 指明缺失的配对与该由哪一方发起。拒绝、不可达或期限到期都会中止交接，绑定、revision 与游标保持不变。探测超出调用方等待窗口时返回 `unknown`，`node.resources.recover()` 读回目标记录的答复并结案。切换不修改 `log_readers`：历史读取是另一份授权。
 
 路由为 `GET|POST /resources`、`GET /resources/{owner}/{id}`、`POST /resources/{owner}/{id}/operations`、`GET /resources/{owner}/{id}/operations[/{operation_id}]`、`POST /resources/{owner}/{id}/events`、`POST /resources/{owner}/{id}/events/{event_id}/ack`、`GET /resources/{owner}/{id}/log?since=&limit=`、`GET /resources/{owner}/{id}/log/{event_id}`，目标节点上另有 `POST /handover/probes` 与 `GET /handover/probes/{operation_id}`。平台 SDK、平台凭据和产物读取由资源插件负责。
 

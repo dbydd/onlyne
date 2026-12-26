@@ -1,11 +1,8 @@
 # @onlyne/node-host
 
-The host half that every Onlyne node shares: identity keys on disk, DNS-SD discovery, the
-gateway trust terminal, a bounded log ring, and the English/Simplified Chinese message
-catalogs.
+The host provides MCP gateway links, local storage, logging and message catalogs. The signed v3 binding also supports disk-backed identity keys, discovery and a trust terminal.
 
-The library owns protocol state. This package owns the filesystem and terminal work that the
-library is not allowed to do.
+For direct links, call `directGateway(config, links, token)`. Install the returned plugins on the node, then use `bind(node)` to serve `/mcp/gateway`. The address book controls which gateways can communicate. Unauthenticated links stay on loopback. Cross-host links require HTTPS and a gateway bearer token.
 
 ## Entry points
 
@@ -14,9 +11,11 @@ library is not allowed to do.
 | `@onlyne/node-host` | `startNodeHost`, `GatewayTui`, `createLogger`, `NetworkDiscovery` |
 | `@onlyne/node-host/keys` | `createNodeKey`, `loadOrCreateKey`, `writeKeyMaterial`, `ensureKeyDir` |
 | `@onlyne/node-host/network` | DNS-SD publish and browse over `bonjour-service` |
+| `@onlyne/node-host/store` | `SqliteStorage` for a gateway with its own database directory |
+| `@onlyne/node-host/file-storage` | `FileStorage` for existing JSON snapshots, with atomic replacement on commit |
 | `@onlyne/node-host/i18n` | `Locale`, `resolveLocale`, `getLocale`, `setLocale`, `createTranslator` |
 
-`startNodeHost` publishes the bound endpoint, browses for peers, re-observes the catalog every
+On signed nodes, `startNodeHost` publishes the bound endpoint, browses for peers, re-observes the catalog every
 30 seconds, and on a terminal hands the operator the trust screen. Discovery only adds
 candidates: a key exchange still needs both fingerprints confirmed.
 

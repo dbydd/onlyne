@@ -5,11 +5,14 @@ own binding and event log, and the bound handler receives each event as a push. 
 a thread per conversation so an agent can answer through the same `msg` path it uses for every
 other message.
 
-The process also publishes itself over DNS-SD and draws a trust terminal: peer list, exchange
-stage, fingerprints, and the four actions that change one relation.
+Run one process per platform with a distinct node id, port and store. Add `links` to use fixed
+MCP gateway addresses. The board lists this gateway under `board.sources` with its `url` set to
+`http://127.0.0.1:3991/mcp/gateway`. Both ends can start in either order without key exchange.
+Use a trusted loopback listener. For optional group authentication set `ONLYNE_GATEWAY_TOKEN` on
+both processes. Remote links require that token and HTTPS. Proxy only `/mcp/gateway`.
+Omitting `links` retains the signed CLI with DNS-SD and the trust terminal.
 
-Run one process per platform. Lark, QQ, and WeChat use separate node ids, ports, stores, identity
-keys, and trust tables. Their connection models differ: Lark holds a WebSocket, QQ holds one
+Lark holds a WebSocket, QQ holds one
 WebSocket per shard on the platform gateway (or receives the signed callback, see
 `channel.transport`), and WeChat long-polls the platform.
 
@@ -24,9 +27,10 @@ bunx onlyne-im-gateway ./gateway.json
   "node": { "id": "urn:onlyne:gateway:im-lark" },
   "server": { "bind": "127.0.0.1", "port": 3991 },
   "storage": { "path": "./var/im-lark/store.json" },
+  "links": { "urn:onlyne:gateway:board": "http://127.0.0.1:3996/mcp/gateway" },
   "credentials_dir": "./credentials",
   "media_dir": "./var/im-lark/media",
-  "channel": { "platform": "lark", "assignee": "urn:onlyne:agent:main", "credential_file": "feishu" }
+  "channel": { "platform": "lark", "assignee": "urn:onlyne:gateway:board", "credential_file": "feishu" }
 }
 ```
 
@@ -43,7 +47,7 @@ instead; any other platform has a single transport and refuses `websocket`. `cha
 defaults to `/im/webhook` and addresses the callback only: with the gateway socket selected no
 path is routed to the connector, and the connector's status reports the transport it runs.
 
-The node publishes an execution context directory at `/onlyne/v3/contexts`. `contexts` names the
+Peers read the context directory at `onlyne://gateway/contexts` over MCP or `/onlyne/v3/contexts` on the legacy binding. `contexts` names the
 aliases it lists and defaults to `["main"]` — the alias a sender's send resolves when it continues
 work on this gateway without naming a context, so a drafted reply needs no explicit
 `meta.context`. An explicit empty array publishes an empty directory. The gateway consumes no
@@ -53,7 +57,7 @@ Credentials resolve in this order: `channel.credential`, `channel.credential_fil
 platform variables. Lark uses `FEISHU_APP_ID` with `FEISHU_APP_SECRET`. QQ uses
 `QQ_BOT_APP_ID` with `QQ_BOT_APP_SECRET`. WeChat uses `WECHAT_ILINK_BOT_TOKEN`. A missing
 credential does not stop startup: the connector reports onboarding with the fields still needed,
-and the trust terminal shows that state.
+and `/im/status` shows that state.
 
 Install the connector package for the platform you serve: `@onlyne/im-lark`, `@onlyne/im-qq`, or
 `@onlyne/im-wechat`.
@@ -70,8 +74,8 @@ The answer is JSON: the node, platform and transport; the connector's state and 
 conversation resource with its handler, cursor and revision; and how many pushes are still owed.
 `transport` is the receive path the connector reports, then the configured `channel.transport`,
 then `platform` for a platform with a single built-in path.
-`/im/status` is a local host surface — the `/onlyne/v3` protocol routes are untouched. The trust
-terminal (`onlyne-im-gateway` on a TTY) renders the same view through `ImGateway.statusLines()`,
+`/im/status` is a local host surface. The legacy trust
+terminal (`onlyne-im-gateway` on a TTY without `links`) renders the same view through `ImGateway.statusLines()`,
 which a host without a terminal can call directly. `ImGateway.statusReport()` returns the JSON.
 
 `im.gateway.listening` is written once at startup with static fields only — `node`, `endpoint`,
@@ -117,8 +121,7 @@ bun packages/im-gateway/src/migrate-main.ts plan ./var/im/store.json --platform 
 The command reports every resource, thread, conversation, and binding that moves, and the key
 directory the new identity needs. `apply` writes a snapshot beside the old store before it
 rewrites owner references, and `rollback` restores that snapshot. Migration is offline: stop the
-old gateway first. Remote peers hold the old owner references, so they must discover and pair
-with the new identity after the move. A signed handover cannot rewrite their stored references.
+old gateway first. Remote peers hold the old owner references, so update the node id in their fixed links and sources. Legacy signed peers must pair with the new identity after the move.
 
 ## License
 

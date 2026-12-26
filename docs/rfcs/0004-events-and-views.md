@@ -111,7 +111,7 @@ MUST NOT 因为省略参数返回全部历史。长列表必须分页。
 
 索引在信封上，不写入正文。`(threadId, seq)` 只在同一 owner 内唯一；跨 owner 的视图使用 owner 限定的短别名，别名到完整 ThreadRef 的映射由接入层保存，同一上下文中不重新绑定。模型引用消息时使用展示的别名和 seq，库解析到 `message_ref`，不会从正文识别消息 id。正文中的换行和空白原样保留，渲染层 MUST NOT trim 或合并正文行，正文里看似索引的行 MUST NOT 产生新条目。
 
-模型侧的具体渲染格式（头部字段、缩进、首行截断与剩余行数标记）属于宿主接入要求，见 [《OMP 宿主契约》](../contracts/omp.md) §6；界面呈现见 [OMP 交互设计](../design/omp/interaction.md)。
+模型侧的具体渲染格式（头部字段、缩进、首行截断与剩余行数标记）属于宿主接入要求，见 [《OMP 宿主契约》](../../archive/v3-plugins/docs/contracts/omp.md) §6；界面呈现见 [OMP 交互设计](../../archive/v3-plugins/docs/design/omp/interaction.md)。
 
 ## 4. 事件流
 

@@ -5,8 +5,8 @@
   "media_dir": "examples/cluster/var/im-qq/media",
   "channel": {
     "platform": "qq",
-    "assignee": "urn:onlyne:agent:dpdp",
+    "assignee": "urn:onlyne:gateway:board",
     "webhook_path": "/im/webhook"
   },
-  "peers": []
+  "links": { "urn:onlyne:gateway:board": "http://127.0.0.1:3996/mcp/gateway" }
 }

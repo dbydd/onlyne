@@ -1,0 +1,4 @@
+[mcp_servers.onlyne]
+url = "http://127.0.0.1:3996/mcp/chat"
+# If the daemon requires a bearer token, uncomment the next line.
+# bearer_token_env_var = "ONLYNE_MCP_TOKEN"

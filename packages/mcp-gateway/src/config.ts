@@ -1,4 +1,5 @@
 import { OnlyneError, type Json, type NodeId } from '@onlyne/lib';
+import { parseLinks, type GatewayLinks } from '@onlyne/node-host';
 import type { Locale } from '@onlyne/node-host/i18n';
 import { t } from './gateway-text.js';
 import { MOUNTS_RESOURCE_PREFIX } from './mounts.js';
@@ -59,6 +60,8 @@ export interface GatewayConfig {
   node: { id: NodeId };
   server: { bind: string; port: number };
   storage_path: string;
+  /** Fixed gateway addresses, keyed by node id. Omit for legacy signed discovery. */
+  links?: GatewayLinks;
   servers: ServerConfig[];
   /** Scheduled mounts; absent means the gateway serves no scheduler resource at all. */
   mounts?: MountsConfig;
@@ -263,6 +266,7 @@ export async function loadConfig(path: string): Promise<GatewayConfig> {
       port: typeof server.port === 'number' ? server.port : 0,
     },
     storage_path: requireString(storage, 'path'),
+    ...(raw.links === undefined ? {} : { links: parseLinks(raw.links) }),
     servers,
     ...(mounts === undefined ? {} : { mounts }),
     ...(language === undefined ? {} : { language }),

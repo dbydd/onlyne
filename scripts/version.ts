@@ -3,11 +3,11 @@
  *
  *   bun scripts/version.ts list
  *   bun scripts/version.ts 3.1.0              # every @onlyne/* package
- *   bun scripts/version.ts 0.2.0 omp-onlyne   # one package
+ *   bun scripts/version.ts 3.2.0 @onlyne/mcp-server   # one package
  *   bun scripts/version.ts 3.1.0 --dry-run
  *
  * A dependency range is rewritten only when the package it points at is part of the same run,
- * so bumping omp-onlyne alone leaves the @onlyne/* ranges untouched. Each manifest is edited as
+ * so bumping a leaf package preserves unrelated dependency ranges. Each manifest is edited as
  * text, so indentation and key order stay exactly as the file had them.
  */
 import { readdir } from "node:fs/promises";

@@ -214,7 +214,7 @@ HTTP 200 或对端返回 Task 不等于 durable 接纳。库必须报告实际�
 
 持有 post 成员资格的回复走默认路径：进入原消息所在的 thread。发送方默认持有 read 授权，因此可以直接看到对方的答复。
 
-`followup` 是补充和进度。它进入哪个执行上下文由 SystemOne 结合原消息与工作历史判定，判定输入与落点规则见 [RFC 0016](0016-systemone-context.md) 与 [《OMP 宿主契约》](../contracts/omp.md) §9。目标不可用时保留原安排并报告执行失败，插件不改成普通消息或新建任务。它不解除等待，投递仍需 active post 成员资格或明确授予 followup 的窄许可。关系字段本身不产生访问权。
+`followup` 是补充和进度。它进入哪个执行上下文由 SystemOne 结合原消息与工作历史判定，判定输入与落点规则见 [RFC 0016](0016-systemone-context.md) 与 [《OMP 宿主契约》](../../archive/v3-plugins/docs/contracts/omp.md) §9。目标不可用时保留原安排并报告执行失败，插件不改成普通消息或新建任务。它不解除等待，投递仍需 active post 成员资格或明确授予 followup 的窄许可。关系字段本身不产生访问权。
 
 ## 8. 消息 ID 的重投窗口
 

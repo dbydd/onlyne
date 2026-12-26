@@ -1,56 +1,40 @@
 #!/usr/bin/env bun
-import { createLogger, createNodeKey, startNodeHost, type NodeHostOptions } from '@onlyne/node-host';
+import { createNodeKey } from '@onlyne/node-host';
 import { resolveLocale, setLocale } from '@onlyne/node-host/i18n';
-import { dirname, join } from 'node:path';
-import { loadConfig } from './config.ts';
-import { createOnlyneHost } from './node.ts';
-import { connectStdio, createOnlyneMcpServer } from './server.ts';
+import { boardLinks, DEFAULT_NODE_ID, loadConfig } from './config.ts';
+import { CHAT_PATH, startBoardGateway } from './gateway.ts';
+import { localUrl } from './node.ts';
+import { connectStdio } from './stdio.ts';
 import { t } from './server-text.ts';
 
-const path = process.argv[2];
-if (path === undefined) {
+const [mode, ...args] = process.argv.slice(2);
+if (mode === 'serve' ? args.length > 1 : mode !== 'stdio' || args.length > 2) {
   console.error(t('cli.usage'));
   process.exit(2);
 }
-
-const config = await loadConfig(path, process.env);
+const alias = mode === 'stdio' && (args.length === 2 || !args[0]?.endsWith('.json')) ? args.pop() : undefined;
+const config = await loadConfig(args[0]);
 setLocale(resolveLocale(config.language));
-// Stdio is the MCP transport, so the JSON log cannot use stdout. The file beside the store
-// keeps a durable record; stderr is the operator-visible stream.
-const logger = createLogger(false, 200, join(dirname(config.storage_path), 'mcp-server.log'));
-const log = (message: string, fields?: Record<string, unknown>): void => {
-  logger.log(message, fields);
-  console.error(JSON.stringify({ at: new Date().toISOString(), level: 'info', message, ...fields }));
-};
+function log(message: string, fields?: Record<string, unknown>) {
+  console.error(JSON.stringify({ at: new Date().toISOString(), message, ...fields }));
+}
 
-let handler: (request: Request) => Promise<Response> = async () =>
-  new Response(t('startup.pending'), { status: 503 });
-const http = Bun.serve({ hostname: config.server.bind, port: config.server.port, fetch: request => handler(request) });
-config.server.port = http.port ?? config.server.port;
-
-const keys = await createNodeKey(config.node.id);
-const hostNode = await createOnlyneHost(config, { keys, log });
-handler = request => hostNode.node.fetch(request);
-hostNode.node.client.runMaintenance();
-const endpoint = `http://${config.server.bind}:${config.server.port}/onlyne/v3`;
-const hostOptions: NodeHostOptions = {
-  node: hostNode.node, endpoint, bind: config.server.bind, log, interactive: false,
-  ...(config.peers === undefined ? {} : { seeds: config.peers }),
-};
-const host = await startNodeHost(hostOptions);
-const mcp = createOnlyneMcpServer(hostNode.node);
-await connectStdio(mcp);
-
-const shutdown = async (): Promise<void> => {
-  hostNode.node.client.stopMaintenance();
-  await mcp.close();
-  await host.close();
-  await hostNode.stop();
-  http.stop(true);
-  log('onlyne.mcp.stopped', { node: config.node.id });
-  process.exit(0);
-};
-process.on('SIGINT', () => { void shutdown(); });
-process.on('SIGTERM', () => { void shutdown(); });
-
-log('onlyne.mcp.listening', { node: config.node.id, endpoint, transport: 'stdio' });
+async function start() {
+  const mcpToken = process.env.ONLYNE_MCP_TOKEN;
+  if (mode === 'stdio') {
+    if (!config.server.port) throw new Error('Use a fixed port for the stdio bridge.');
+    return connectStdio(new URL(CHAT_PATH, localUrl(config.server)), mcpToken, alias);
+  }
+  const signed = !boardLinks(config) && (config.trust_seeds?.length || config.peers?.length || config.board.peers?.length
+    || config.board.sources?.length || config.resources?.length || config.server.public_url);
+  const keys = signed ? await createNodeKey(config.node.id ?? DEFAULT_NODE_ID) : undefined;
+  const gateway = await startBoardGateway(config, { keys, log, mcpToken, userToken: process.env.ONLYNE_USER_TOKEN, gatewayToken: process.env.ONLYNE_GATEWAY_TOKEN });
+  const agents = gateway.host.board.agents(true);
+  log('onlyne.board.listening', { url: gateway.url, node: gateway.host.config.node.id, agents, mcp: gateway.endpoints, mcp_auth: mcpToken ? 'bearer' : 'local',
+    ...(keys ? { endpoint: gateway.endpoint, fingerprint: (await gateway.host.node.keys.describe())?.fingerprint } : {}) });
+  return gateway;
+}
+const service = await start();
+const shutdown = async () => { await service.close(); process.exit(0); };
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);

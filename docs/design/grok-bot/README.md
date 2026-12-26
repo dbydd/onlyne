@@ -13,7 +13,7 @@ flowchart LR
     grok -->|client.send| peers
 ```
 
-入站：消息被本节点 `admit`（或经 grant 注入 inbox）之后立刻 POST 到配置的 webhook，把 Grok Bot 唤醒。出站：Grok Bot 用同一把 sender key 打本进程的 `/grok/reply`，由本节点身份发出 Onlyne 消息。更完整的读/发表面是旁边的 `@onlyne/mcp-server`。
+入站：消息被本节点 `admit`（或经 grant 注入 inbox）之后立刻 POST 到配置的 webhook，把 Grok Bot 唤醒。出站：Grok Bot 用同一把 sender key 打本进程的 `/grok/reply`，由本节点身份发出 Onlyne 消息。看板另由 `@onlyne/mcp-server` 提供。
 
 URL 与密钥只来自配置里的 `$VARIABLE` 引用和 `ONLYNE_GROK_*` 环境变量，不进仓库。默认头是 `Authorization: Bearer <key>`。日志和 `/grok/status` 只写 origin 加完整 URL 的短哈希，不写 path（Grok Bot 的 path 是 routine id）。
 
@@ -94,4 +94,4 @@ Webhook 的日志和 `/grok/status` 只报 origin 加上完整 URL 的短哈希�
 
 ## 与 `@onlyne/mcp-server` 的边界
 
-MCP 可以继续作为 **另一个进程、另一个节点 id、另一份 store**。同一账户上多 bot 的隔离边界是 grok-bot 的 thread，不是 MCP。MCP 工具读的是 MCP 节点自己 store 里的 inbox / thread；在两套身份合并之前，它看不到 grok-bot 那些 `grokbot:dm:` / `grokbot:group:` 会话。
+看板有独立的节点身份与数据。Grok Bot 的私聊和群依旧按 thread 隔离。单独启动看板不会自动共享会话。

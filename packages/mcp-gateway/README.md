@@ -19,17 +19,24 @@ bunx onlyne-mcp-gateway ./gateway.json
   "node": { "id": "urn:onlyne:gateway:mcp" },
   "server": { "bind": "127.0.0.1", "port": 3992 },
   "storage": { "path": "./var/mcp/store.json" },
+  "links": { "urn:onlyne:gateway:board": "http://127.0.0.1:3996/mcp/gateway" },
   "servers": [
     {
       "name": "hindsight",
       "url": "http://localhost:8888/mcp/example-bank/",
       "allowed_tools": ["recall", "retain"],
       "timeout_ms": 60000,
-      "controllers": ["urn:onlyne:agent:main"]
+      "controllers": ["urn:onlyne:gateway:board"]
     }
   ]
 }
 ```
+
+`links` maps node ids to their peer MCP endpoints. In the board configuration use
+`http://127.0.0.1:3992/mcp/gateway` as the service URL. A trusted loopback deployment can
+start without credentials. To require a shared bearer token set `ONLYNE_GATEWAY_TOKEN` on
+both gateways. Remote links require this token and HTTPS. Proxy only `/mcp/gateway`.
+Existing CLI configurations without `links` retain signed discovery.
 
 `headers` adds per-request headers such as an API key and is never logged. `allowed_tools` limits
 which listed tools may be called; omit it for every listed tool, pass `[]` to deny all. A denied
@@ -128,7 +135,7 @@ consumption through its existing delivery path.
 
 ## Terminal
 
-The shared trust terminal shows servers and tool counts, task state and next trigger times,
+Fixed links print JSON logs. With legacy signed discovery the shared trust terminal shows servers and tool counts, task state and next trigger times,
 the pending push queue, and recent results. `ONLYNE_NO_TUI=1` keeps JSON logs on stdout,
 including when the process runs in a terminal.
 
@@ -138,7 +145,7 @@ including when the process runs in a terminal.
 import { createMcpGateway } from '@onlyne/mcp-gateway';
 ```
 
-The result carries the node, the connections, and a `fetch` handler.
+Serve `gateway.fetch(request)` to use the selected network binding. Pass the optional credential as `gatewayToken` in the second argument to `createMcpGateway`.
 
 `McpGateway.bridge` exposes the read-only MCP resource primitives for hosts: `listResources`,
 `readResource`, `subscribe`, `unsubscribe`, `syncSubscriptions` and `close`. Reads return server

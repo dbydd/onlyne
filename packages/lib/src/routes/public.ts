@@ -6,7 +6,7 @@ import { DEFAULT_BYTES, expect, json, pageOptions, respond, type PublicRouteRequ
  * The public description: identity, address, current region declaration and configured
  * authentication schemes. It carries no credential subject, message or resource.
  */
-async function description({ ctx, domains, discovery }: PublicRouteRequest): Promise<Json> {
+async function description({ ctx, domains, discovery, board }: PublicRouteRequest): Promise<Json> {
   const active = await domains.declared({ actor: ctx.node });
   return {
     protocol: 'onlyne/3',
@@ -15,6 +15,7 @@ async function description({ ctx, domains, discovery }: PublicRouteRequest): Pro
     base_url: ctx.baseUrl,
     features: [
       'threads', 'messages', 'events', 'resources', 'domains',
+      ...(board ? ['board'] : []),
       ...(discovery === undefined ? [] : ['discovery']),
       ...(ctx.options.plugins.executionContexts === undefined ? [] : ['contexts']),
     ],
@@ -57,7 +58,7 @@ export async function publicRoutes(deps: PublicRouteRequest): Promise<Response |
   // timestamp, nonce), so a captured statement cannot be replayed or retargeted.
   if (path.length === 1 && path[0] === 'introductions') {
     expect(request, 'POST');
-    if (trust === undefined) fail('not_found', 'Unknown route.');
+    if (!keys?.enabled || trust === undefined) fail('not_found', 'Unknown route.');
     const limit = ctx.options.request_bytes ?? DEFAULT_BYTES;
     return respond(await trust.introduce(await json(request, limit) as TrustStatement), 201);
   }
